@@ -19,7 +19,6 @@
 .toolbar-field strong > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .toolbar-field.branch strong { color: var(--mint); font-weight: 550; }
 .toolbar-field.branch strong svg { flex: none; }
-.toolbar-separator { flex: none; margin-top: 12px; color: var(--muted); }
 .toolbar-sync { flex: none; display: inline-flex; gap: 8px; margin-top: 12px; padding: 3px 7px; color: var(--secondary); background: var(--raised); border: 1px solid var(--border); border-radius: 5px; font: 10.5px var(--mono); }
 .toolbar-sync span { display: inline-flex; align-items: center; gap: 3px; }
 .toolbar-tools { display: flex; align-items: center; gap: 2px; }
@@ -89,7 +88,8 @@
 .branch-worktree-name { min-width: 0; display: grid; }
 .branch-worktree-path { color: var(--muted); font-size: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .branch-switch.open-worktree { display: inline-flex; align-items: center; gap: 4px; width: auto; padding: 0 4px; opacity: 1; font-size: 10px; white-space: nowrap; }
-.branch-main > .current-pill { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.branch-main > .current-indicator { flex: none; color: var(--coral); }
+.branch-main > .current-pill { flex: none; white-space: nowrap; color: var(--mint); background: #25392c; }
 
 /* The graph */
 .graph-area { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; background: var(--canvas); container-type: inline-size; }
@@ -172,8 +172,8 @@
 .commit-subject { flex: 0 1 auto; min-width: 0; overflow: hidden; color: var(--text); font-size: 12.5px; text-overflow: ellipsis; white-space: nowrap; }
 .commit-body { flex: 1 1 0; min-width: 0; overflow: hidden; color: var(--muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .commit-row.head .commit-subject { font-weight: 650; }
-.commit-row.wip .commit-subject { color: var(--secondary); font-style: italic; }
-.wip-tag { flex: none; padding: 1px 6px; color: var(--coral); border: 1px dashed #7a4a3e; border-radius: 4px; font: 10.5px var(--mono); }
+.commit-row.wip .commit-subject { color: var(--secondary); }
+.wip-tag { flex: none; padding: 2px 6px; color: var(--coral); background: #472f29; border-radius: 4px; font-size: 11px; font-weight: 600; }
 .pr-badge { flex: none; padding: 2px 5px; border-radius: 4px; font-size: 9.5px; font-weight: 600; }
 .pr-badge { color: #d6bbea; background: #352943; }
 .merge-marker { flex: none; color: var(--lavender); }
@@ -295,14 +295,17 @@
 .detail-files .eyebrow { display: block; margin-bottom: 8px; }
 .detail-files .change-row { padding-left: 10px; }
 
-.commit-form { margin-top: 14px; padding: 12px; background: var(--raised); border: 1px solid var(--border); border-radius: 8px; }
+.commit-form { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); }
+.changes-view .detail-kind { flex-shrink: 0; }
+.changes-view .detail-branch { min-width: 0; overflow: hidden; white-space: nowrap; }
+.changes-view .detail-branch span { overflow: hidden; text-overflow: ellipsis; }
 .commit-form-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
 .commit-form-heading h3 { min-width: 0; margin: 0; color: var(--text); font-size: 12.5px; font-weight: 600; line-height: 1.35; }
 .commit-form-heading .outline-button { flex: none; white-space: nowrap; }
-.commit-form textarea { width: 100%; min-height: 64px; padding: 9px 10px; resize: vertical; color: var(--text); background: var(--canvas); border: 1px solid var(--border); border-radius: 7px; outline: none; font-size: 12.5px; line-height: 1.5; }
+.commit-form textarea { width: 100%; min-height: 56px; padding: 9px 10px; resize: vertical; color: var(--text); background: var(--canvas); border: 1px solid var(--border); border-radius: 7px; outline: none; font-size: 12.5px; line-height: 1.5; }
 .commit-form textarea:focus { border-color: var(--coral); }
 .commit-form textarea::placeholder { color: var(--muted); }
-.commit-form-meta { display: flex; justify-content: space-between; gap: 12px; margin-top: 6px; color: var(--muted); font-size: 10px; line-height: 1.45; }
+.commit-form-meta { display: flex; justify-content: space-between; gap: 8px; margin-top: 5px; color: var(--secondary); font-size: 11px; line-height: 1.45; }
 .commit-form-meta span:last-child { flex: none; }
 .commit-form .delivery-option { display: flex; align-items: center; gap: 8px; margin: 12px 0 0; color: var(--secondary); font-size: 11.5px; line-height: 1.5; }
 .delivery-option input { accent-color: var(--coral); }
@@ -314,7 +317,11 @@
 .save-preview .diff-view pre { max-height: 28vh; }
 .save-preview .diff-toolbar strong { overflow-wrap: anywhere; }
 .save-preview .discard-file { margin-top: 6px; }
-.commit-form-actions .primary-button { flex: 1 1 160px; }
+.commit-form-actions .primary-button { flex: 1 1 160px; flex-wrap: wrap; height: auto; padding-block: 8px; }
+.commit-form-actions kbd { font-family: inherit; font-size: 11px; font-weight: 500; padding: 2px 5px; background: #0001; border-radius: 4px; }
+.selection-help summary, .accounts-explainer summary { cursor: pointer; color: var(--secondary); font-size: 12px; }
+.selection-help[open] summary, .accounts-explainer[open] summary { margin-bottom: 8px; }
+.selection-help summary:hover, .accounts-explainer summary:hover { color: var(--text); }
 .file-inclusion-note { margin: 10px 0 0; color: var(--muted); font-size: 10.5px; line-height: 1.55; }
 .save-description-required { color: var(--amber); }
 .diff-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 12px; color: var(--muted); font-size: 11px; }
@@ -337,6 +344,9 @@
 .tab-scroll:disabled { border-color: transparent; opacity: .3; background: transparent; }
 .window-tab button:focus-visible { outline-offset: -2px; }
 .top-actions, .brand-lockup { flex: none; }
+.top-action { display: inline-flex; align-items: center; gap: 6px; padding: 7px; border-radius: 6px; background: transparent; color: var(--secondary); font-size: 12px; }
+.top-action:hover, .top-action[aria-expanded="true"] { color: var(--text); background: var(--hover); }
+.top-actions .context-menu { -webkit-app-region: no-drag; }
 .tab-add { align-self: flex-end; margin-bottom: 5px; }
 
 /* With the branch panel hidden, the graph takes its column and the inspector keeps its own. */
@@ -451,9 +461,6 @@
   .welcome-card.first-run { width: calc(100% - 32px); padding: 24px; }
   .welcome-content { grid-template-columns: minmax(0, 1fr); gap: 24px; }
 }
-.welcome-direct { margin-top: 22px; }
-.welcome-direct > strong { display: block; color: var(--secondary); font-size: 11px; }
-.welcome-direct .welcome-features { margin-top: 10px; }
 .welcome-ai { display: flex; align-items: center; gap: 10px; margin-top: 22px; padding: 12px; text-align: left; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; }
 .welcome-ai > svg { flex: none; color: #b3a5e3; }
 .welcome-ai.connected > svg { color: var(--mint); }
@@ -672,7 +679,6 @@
 .practice-guide code { overflow-wrap: anywhere; }
 .practice-welcome { margin: 18px 0; padding: 12px; border: 1px solid var(--border); border-radius: 8px; }
 
-.worktrees-button { display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--border); border-radius: 6px; background: transparent; color: inherit; padding: 5px 7px; cursor: pointer; }
 .worktrees-dialog { width: min(680px, calc(100vw - 32px)); }
 .worktrees-dialog h2 { display: flex; align-items: center; gap: 8px; }
 .worktree-list { list-style: none; padding: 0; display: grid; gap: 8px; }

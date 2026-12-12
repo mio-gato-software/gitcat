@@ -327,6 +327,12 @@ app.whenReady().then(async () => {
     fs.mkdirSync(screenshots, { recursive: true });
     fs.writeFileSync(path.join(screenshots, `${name}.png`), (await win.webContents.capturePage()).toPNG());
   };
+  const openTool = async (action) => {
+    await js(`document.querySelector('.top-actions [data-action="tools"]').click()`);
+    await waitFor(`document.querySelector('.context-menu [data-action="${action}"]')`);
+    await js(`document.querySelector('.context-menu [data-action="${action}"]').click()`);
+    await waitFor(`!document.querySelector('.context-menu')`);
+  };
   const assertFits = async () => assert.deepEqual(await js(`(() => {
     const nodes = [...document.querySelectorAll('.tool-button, .toolbar-delivery button, .delivery-actions button, .overview-toggle, .inspector-tabs button, .commit-search, .notification-bell, .chat-compose textarea, .send-button')];
     return nodes.filter(node => { const r = node.getBoundingClientRect(); return r.left < 0 || r.right > innerWidth || r.width < 20 || r.bottom > innerHeight; }).map(node => node.textContent || node.getAttribute('aria-label'));
@@ -601,11 +607,11 @@ app.whenReady().then(async () => {
   await js(`${linkedRow}.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 600, clientY: 200 }))`);
   await waitFor(`document.querySelector('.context-menu')`);
   assert.match(await js(`document.querySelector('.context-menu').innerText`), /Abrir carpeta de trabajo/);
-  assert.doesNotMatch(await js(`document.querySelector('.context-menu').innerText`), /Guardar cambios/);
+  assert.doesNotMatch(await js(`document.querySelector('.context-menu').innerText`), /Revisar cambios/);
   await js(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
   // Worktrees remain available independently of branch filtering.
 
-  await js(`document.querySelector('.worktrees-button').click()`);
+  await openTool('worktrees');
   await waitFor(`document.querySelector('.worktrees-dialog')`);
   assert.equal(await js(`document.querySelectorAll('.worktree-list li').length`), 3);
   assert.match(await js(`document.querySelector('.worktree-list').innerText`), /Abierto aquí[\s\S]*sin rama activa|sin rama activa[\s\S]*Abierto aquí/);
@@ -657,7 +663,7 @@ app.whenReady().then(async () => {
   await js(`document.querySelector('.operation-status button').click()`);
   await waitFor(`document.querySelectorAll('.commit-row').length === 7`);
   const before = git('status', '--porcelain');
-  await js(`document.querySelector('[aria-label="Compartir para revisión"]').click()`);
+  await openTool('share-review');
   await waitFor(`document.querySelector('.share-review')`);
   await assertDialog();
   assert.match(await js(`document.querySelector('.share-review').innerText`), /archivos sin guardar quedan en este equipo[\s\S]*Conecta primero un remoto/);
@@ -669,7 +675,7 @@ app.whenReady().then(async () => {
   hostingScenario = true;
   await refreshStatus();
   await waitFor(`document.querySelector('.remote-status')?.innerText.includes('code.company.test')`);
-  await js(`document.querySelector('[aria-label="Compartir para revisión"]').click()`);
+  await openTool('share-review');
   await waitFor(`document.querySelector('.share-review')`);
   assert.equal(await js(`Boolean(document.querySelector('.share-review input[name="title"], .share-review textarea[name="body"]'))`), false);
   assert.equal(await js(`document.querySelector('.share-review-destination').open`), false);
@@ -742,7 +748,7 @@ app.whenReady().then(async () => {
     hostingScenario=provider;reviewPublished=false;
     await refreshStatus();
     await waitFor(`document.querySelector('.remote-status')?.innerText.includes(${JSON.stringify(provider==='bitbucket'?'bitbucket.org':provider==='azure'?'ssh.dev.azure.com':'code.company.test')})`);
-    await js(`document.querySelector('[aria-label="Compartir para revisión"]').click()`);
+    await openTool('share-review');
     await waitFor(`document.querySelector('.share-review')`);
     await js(`(() => {document.querySelector('.share-review-destination').open = true;const select=document.querySelector('.share-review select[name="provider"]');select.value=${JSON.stringify(provider)};select.dispatchEvent(new Event('change',{bubbles:true}));})()`);
     await waitFor(`document.querySelector('.share-review select[name="connection"] option[value="ui-${provider}"]')`);
@@ -788,7 +794,7 @@ app.whenReady().then(async () => {
   assert.equal(await js(`document.querySelector('.overview-details') === null`), true, 'Details take no room by default');
   assert.ok(await js(`document.querySelector('.work-overview').getBoundingClientRect().height <= 40`), 'Default status is a single compact row');
   assert.equal(await js(`document.querySelectorAll('.repo-toolbar .primary-button').length`), 1, 'One primary work action');
-  assert.match(await js(`document.querySelector('.repo-toolbar .primary-button').innerText`), /Guardar cambios/);
+  assert.match(await js(`document.querySelector('.repo-toolbar .primary-button').innerText`), /Revisar cambios/);
   assert.match(await js(`document.querySelector('.overview-summary').innerText`), /2 archivos sin guardar[\s\S]*Solo en este equipo[\s\S]*Falta integrar en main/);
   await capture('status-strip');
   // The alternate action is keyboard accessible and Escape returns focus to its trigger.
@@ -813,7 +819,7 @@ app.whenReady().then(async () => {
   await js(`document.querySelector('.overview-toggle').click()`);
   assert.equal(await js(`localStorage.getItem('gitcat-work-overview-details')`), 'collapsed');
   assert.equal(await js(`document.querySelector('.commit-row').classList.contains('wip')`), true);
-  assert.match(await js(`document.querySelector('.commit-row.wip[data-hash="working-tree"]').innerText`), /WIP/);
+  assert.match(await js(`document.querySelector('.commit-row.wip[data-hash="working-tree"]').innerText`), /Sin guardar/);
   // Every commit says how much it changed, without opening it.
   assert.match(await js(`document.querySelector('.commit-row.head .commit-changes').innerText`), /\+1/);
   // Nothing picked yet: the details pane shows the uncommitted work and its files.
@@ -853,7 +859,7 @@ app.whenReady().then(async () => {
   // The WIP row has its own short menu.
   await js(`document.querySelector('.commit-row.wip[data-hash="working-tree"]').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 600, clientY: 200 }))`);
   await waitFor(`document.querySelector('.context-menu')`);
-  assert.match(await js(`document.querySelector('.context-menu').innerText`), /Guardar cambios/);
+  assert.match(await js(`document.querySelector('.context-menu').innerText`), /Revisar cambios/);
   await js(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))`);
   // The branch panel can step aside and come back, and the choice is remembered.
   const graphWidth = () => js(`document.querySelector('.graph-area').getBoundingClientRect().width`);
@@ -885,7 +891,7 @@ app.whenReady().then(async () => {
   fs.writeFileSync(path.join(repo, 'after-stash.txt'), 'keep current work');
   await refreshStatus();
   await waitFor(`document.querySelector('.toolbar-delivery.is-dirty')`);
-  await js(`document.querySelector('[aria-label="Trabajo apartado"]').click()`);
+  await openTool('saved-work');
   await waitFor(`document.querySelector('.switch-work .activity-record time')`);
   const savedEntry = await js(`document.querySelector('.switch-work .activity-record').innerText`);
   assert.match(savedEntry, /feature\/new-menu[\s\S]*Restaurar[\s\S]*Restaurar y quitar de la lista/);
@@ -894,7 +900,7 @@ app.whenReady().then(async () => {
   assert.match(await js(`document.querySelector('.delivery-review-modal').innerText`), /solo si se restaura correctamente/);
   await js(`document.querySelector('.delivery-review-modal .plan-actions .primary-button').click()`);
   await waitFor(`!document.querySelector('.delivery-review-modal') && document.querySelector('.overview-summary')?.innerText.includes('3 archivos sin guardar')`);
-  await js(`document.querySelector('[aria-label="Trabajo apartado"]').click()`);
+  await openTool('saved-work');
   await waitFor(`document.querySelector('.switch-work')?.innerText.includes('Todavía no tienes trabajo apartado')`);
   await js(`document.querySelector('.switch-work .modal-heading button').click()`);
   assert.equal(fs.readFileSync(path.join(repo, 'after-stash.txt'), 'utf8'), 'keep current work');
@@ -996,7 +1002,7 @@ app.whenReady().then(async () => {
   await waitFor(`${rowFor('new-file.txt')}?.querySelector('.change-include')`);
   assert.equal(await js(`${rowFor('app.txt')}.querySelector('.change-ignore') === null`), true, 'A tracked file offers no ignore rule');
   await js(`${rowFor('new-file.txt')}.querySelector('.change-include').click()`);
-  await waitFor(`document.querySelector('.inspector .select-all')?.innerText.includes('Se guardarán 1 de 2 archivos')`);
+  await waitFor(`document.querySelector('.inspector .select-all')?.innerText.includes('1 de 2 archivos')`);
   assert.match(await js(`${rowFor('new-file.txt')}.title`), /^Nuevo · fuera/);
   assert.equal(await js(`${rowFor('new-file.txt')}.classList.contains('excluded')`), true);
   // What will be saved is shown as one diff of the ticked files only.
@@ -1062,7 +1068,7 @@ app.whenReady().then(async () => {
   await waitFor(`document.querySelector('#commit-description')?.value === 'Update menu and add a new file'`);
   assert.deepEqual(described.at(-1), ['app.txt'], 'The description reads only the ticked files');
   await js(`${rowFor('new-file.txt')}.querySelector('.change-include').click()`);
-  await waitFor(`document.querySelector('.inspector .select-all')?.innerText.includes('Se guardarán 2 de 2 archivos')`);
+  await waitFor(`document.querySelector('.inspector .select-all')?.innerText.includes('2 de 2 archivos')`);
   assert.equal(await js(`document.querySelector('#commit-description').value`), '', 'Changing the selection clears the suggestion for the old file set');
   await js(`document.querySelector('.repo-toolbar .primary-button').click()`);
   await js(`new Promise(resolve => setTimeout(resolve, 200))`);
@@ -1076,12 +1082,15 @@ app.whenReady().then(async () => {
   assert.equal(await js(`document.querySelector('.delivery-option input').checked`), true);
   assert.match(await js(`document.querySelector('.inspector .change-row[title^="Nuevo · incluido"]').innerText`), /new-file\.txt/);
   // Who the save will be signed as is said beside the form, with where that comes from.
-  assert.match(await js(`document.querySelector('.commit-author-note').innerText`), /Se guarda como GitCat QA <qa@example\.test>, configurado solo para este repositorio/);
+  assert.match(await js(`document.querySelector('.commit-author-note').title`), /Se guarda como GitCat QA <qa@example\.test>, configurado solo para este repositorio/);
   assert.equal(await js(`Boolean(document.querySelector('.changes-view .readiness-checklist'))`), false, 'Nothing to set up, so no checklist in the way');
+  assert.equal(await js(`!document.querySelector('.chat-compose, .selection-help[open]')`), true);
+  assert.equal(await js(`document.querySelector('.commit-form-actions button').getBoundingClientRect().bottom <= document.querySelector('.inspector-body').getBoundingClientRect().bottom`), true);
   await capture('changes');
-  await js(`document.querySelector('.commit-form-actions .primary-button').click()`);
+  await js(`document.querySelector('#commit-description').dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Enter', [window.gitcat.platform === 'darwin' ? 'metaKey' : 'ctrlKey']: true }))`);
   await waitFor(`document.querySelector('.delivery-review-modal')`);
-  assert.match(await js(`document.querySelector('.delivery-review-modal .plan-actions .primary-button').innerText`), /Guardar 2 archivos en feature\/new-menu e integrar en main/);
+  assert.match(await js(`document.querySelector('.delivery-review-modal .plan-actions .primary-button').innerText`), /Guardar 2 archivos e integrar en main/);
+  assert.match(await js(`document.querySelector('.delivery-review-modal').innerText`), /feature\/new-menu → main[\s\S]*app.txt, new-file.txt[\s\S]*Si hay conflictos[\s\S]*Si falla un paso/);
   await capture('review');
   assert.equal(git('branch', '--show-current'), 'feature/new-menu');
   assert.equal(git('status', '--porcelain'), before, 'Review must precede all Git changes');
@@ -1289,6 +1298,10 @@ app.whenReady().then(async () => {
   await waitFor(`document.querySelector('.rebase-banner .guide-open')`);
   assert.equal(await js(`Boolean(document.querySelector('.welcome'))`), false, 'No first-run gate');
   assert.match(await js(`document.querySelector('.statusbar .provider-status').innerText`), /Asistente de IA sin conectar/);
+  await js(`document.querySelector('.commit-row.wip[data-hash="working-tree"]').click()`);
+  await waitFor(`document.querySelector('.changes-view .change-row')`);
+  assert.equal(await js(`!document.querySelector('.commit-form, .select-all')`), true, 'Resolve before offering an ordinary save');
+  assert.match(await js(`document.querySelector('.changes-view').innerText`), /Abre la guía/);
   const banner = await js(`document.querySelector('.rebase-banner').innerText`);
   assert.match(banner, /Fusión en curso/); assert.match(banner, /3 archivos en conflicto/);
   assert.doesNotMatch(banner, /Proponer resolución/, 'No assistant, no draft button');
@@ -1345,8 +1358,8 @@ app.whenReady().then(async () => {
   // The assistant tab explains how to connect instead of pretending to work, and nothing is interpreted locally.
   await js(`[...document.querySelectorAll('.inspector-tabs button')][1].click()`);
   await waitFor(`document.querySelector('.assistant-setup')`);
-  assert.match(await js(`document.querySelector('.assistant-setup').innerText`), /Conecta un asistente de IA para preguntar con tus propias palabras/);
-  assert.equal(await js(`document.querySelector('.chat-compose textarea').disabled`), true);
+  assert.match(await js(`document.querySelector('.assistant-setup').innerText`), /Consulta el siguiente paso sin una cuenta/);
+  assert.equal(await js(`!document.querySelector('.chat-compose')`), true, 'Local assistance needs no disabled composer');
   await capture('assistant-not-connected');
   const previousRequests = assistantRequests.length;
   await js(`document.querySelector('[data-action="next-step"]').click()`);
@@ -1389,7 +1402,7 @@ app.whenReady().then(async () => {
   await win.loadFile(path.join(root, 'dist/index.html'));
   await waitFor(`document.querySelector('.welcome-card.first-run')`);
   const welcome = await js(`document.querySelector('.welcome-card').innerText`);
-  for (const entry of [/Abrir un proyecto existente/, /Clonar desde una URL/, /Empezar a seguir una carpeta/, /Listo sin configurar nada/, /Guardar tus cambios/, /Resolver conflictos paso a paso/, /Asistente de IA · opcional/, /Conectar un asistente de IA/]) assert.match(welcome, entry);
+  for (const entry of [/Abrir un proyecto existente/, /Clonar desde una URL/, /Empezar a seguir una carpeta/, /¿Dónde está tu proyecto\?/, /sin configurar una cuenta/, /Asistente de IA · opcional/, /Conectar un asistente de IA/]) assert.match(welcome, entry);
   assert.doesNotMatch(welcome, /REQUERIDO|API key/i, 'No technical configuration before the first useful action');
   assert.match(await js(`document.querySelector('.welcome-card .start-option.primary').innerText`), /^Abrir un proyecto existente/);
   await capture('first-run');
@@ -1421,11 +1434,12 @@ app.whenReady().then(async () => {
   assert.equal(settingsLayout.footerVisible, true, 'Settings close action stays visible below scrolling content');
   const settingsText = () => js(`document.querySelector('.settings-modal').innerText`);
   await waitFor(`document.querySelector('.settings-modal .readiness-row[data-item="author"]')`);
-  const guide = await settingsText();
+  assert.equal(await js(`document.querySelectorAll('.ai-guide[open], .accounts-explainer[open]').length`), 0);
+  const readinessText = await settingsText();
   assert.match(await js(`document.querySelector('.settings-modal .model-option').innerText`), /gpt-6-luna/);
   assert.equal(await js(`document.querySelector('.settings-modal .model-option input').checked`), true, 'The default model is the recommended choice');
   // Without a project, Settings still says whether Git is ready and who saves would be signed as.
-  for (const entry of [/Listo para guardar y publicar/, /Git \d\S* está listo/, /Git todavía no sabe quién guarda/, /No es un inicio de sesión/]) assert.match(guide, entry);
+  for (const entry of [/Listo para guardar y publicar/, /Git \d\S* está listo/, /Git todavía no sabe quién guarda/, /No es un inicio de sesión/]) assert.match(readinessText, entry);
   await js(`document.querySelector('.settings-modal .readiness-section').scrollIntoView()`);
   await capture('settings-readiness');
   await js(`document.querySelector('.settings-modal .hosting-accounts summary').click()`);
@@ -1442,6 +1456,8 @@ app.whenReady().then(async () => {
   await assertDialog();await capture('hosting-account-connection');
   await js(`document.querySelector('.settings-modal .hosting-accounts summary').click()`);
   await js(`document.querySelector('.settings-modal .modal-heading').scrollIntoView()`);
+  await js(`document.querySelector('.ai-guide summary').click(); document.querySelector('.accounts-explainer summary').click()`);
+  const guide = await settingsText();
   for (const entry of [/Asistente de IA \(opcional\)/, /Sin conectar/, /OpenAI cobra a tu cuenta/, /GitCat no cobra nada/, /Crea una clave/, /solo para el asistente de IA/, /recomendado/, /Avanzado: ID de modelo personalizado/,
     /Tres accesos distintos/, /Clave del asistente de IA/, /Identidad de autor en Git/, /Acceso al remoto/]) assert.match(guide, entry);
   assert.equal(await js(`Boolean(document.querySelector('.settings-modal .model-custom'))`), false, 'The custom model ID is an advanced choice, hidden until picked');
@@ -1533,7 +1549,7 @@ app.whenReady().then(async () => {
   assert.equal(fs.existsSync(path.join(plain, '.git')), true);
   assert.equal(fs.existsSync(path.join(plain, '.gitignore')), false, 'The .gitignore suggestion is never written on its own');
   await waitFor(`document.querySelector('.graph-empty.first-save')`);
-  assert.match(await js(`document.querySelector('.graph-empty.first-save').innerText`), /Todavía no hay versiones guardadas[\s\S]*listos para el primer guardado/);
+  assert.match(await js(`document.querySelector('.graph-empty.first-save').innerText`), /Todavía no hay versiones guardadas[\s\S]*Marca los archivos a la derecha/);
   assert.match(await js(`document.querySelector('.changes-view').innerText`), /primera versión guardada del proyecto/);
   for (const file of ['pan.md', 'tarta.md', '.env']) assert.ok((await js(`document.querySelector('.changes-view').innerText`)).includes(file), `${file} waits for the first save`);
   await capture('first-save-ready');
@@ -1690,7 +1706,7 @@ app.whenReady().then(async () => {
   assert.equal(emptyGit('remote', 'get-url', '--push', 'mirror'), newRemoteAddress);
   assert.equal(emptyGit('remote', 'get-url', 'origin'), emptyRemote);
 
-  await js(`document.querySelector('[aria-label="Crear proyecto de práctica desechable"]').click()`);
+  await openTool('practice');
   await waitFor(`document.querySelector('.practice-guide')`);
   assert.match(await js(`document.querySelector('.practice-guide').innerText`),/sin remoto[\s\S]*no necesita IA/);
   await js(`document.querySelector('.practice-guide .practice-actions button').click()`);

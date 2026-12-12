@@ -398,11 +398,11 @@ test("el asistente es opcional: interpretar sigue siendo del modelo y Git funcio
   assert.match(app, /!snapshot \? <Welcome onOpen=\{\(\) => void openProject\(\)\} onClone=\{\(\) => setSetup\(\{ kind: "clone" \}\)\} onTrack=\{\(\) => void openProject\("track"\)\} config=\{config\} onConnect=\{openSettings\} readiness=\{readiness\} onPractice=\{\(\) => void startPractice\(\)\} practiceBusy=\{practiceBusy\} \/>/);
   assert.doesNotMatch(i18n, /LLM PROVIDER REQUIRED|PROVEEDOR LLM REQUERIDO/);
   // The assistant box explains how to connect instead of blocking; natural language still needs the model.
-  assert.match(app, /config\.configured \? <p className="assistant-copy">\{t\("assistantConfiguredCopy"\)\}<\/p> : <AssistantSetupCard onConnect=\{openSettings\} \/>/);
+  assert.match(app, /!config\.configured && <AssistantSetupCard onConnect=\{openSettings\} \/>/);
   // The fixed next-step shortcut reads Git locally. Free-form suggestions still need the provider.
   assert.match(app, /data-action="next-step".*showNextStep\(\)/);
   assert.match(app, /config\.configured && suggestionsFor\(snapshot, t\)/);
-  assert.match(app, /disabled=\{planning \|\| !request\.trim\(\) \|\| !config\.configured\}/);
+  assert.match(app, /inspectorTab === "assistant" && config\.configured && <div className="chat-compose">/);
   // Guided connection: a supported model or an advanced override, verified, with a reason and a retry.
   assert.match(app, /isSupportedModel\(config\.model\) \? "recommended" : "custom"/);
   assert.match(app, /t\("modelCustom"\)/);
@@ -560,7 +560,8 @@ test("Cambios muestra estado, ruta y formulario manual sin LLM", async () => {
   assert.match(app, /function changeStatus/);
   assert.match(app, /className="change-status"/);
   assert.match(app, /className="change-path"/);
-  assert.match(app, /t\(configured \? "editableDescription" : "manualSaveDescription"\)/);
+  assert.match(app, /configured && <button[^>]+onClick=\{\(\) => void delivery\.generateDescription/);
+  assert.match(app, /<textarea id="commit-description"/);
   assert.match(app, /t\("noUncommittedChanges"\)/);
 });
 
