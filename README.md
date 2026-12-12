@@ -57,7 +57,9 @@ The app is built for Windows, macOS, and Linux with Electron, React, TypeScript,
 
 ## Optional AI assistant
 
-You can connect your own OpenAI API key to ask for help in natural language, get explanations, and draft commit descriptions. The assistant proposes a plan for you to review; GitCat validates the operation and runs Git only after the required confirmation. The assistant cannot send an arbitrary shell command for execution.
+You can connect your own OpenAI API key to ask for help in natural language, get explanations, and draft commit descriptions. GitCat validates each operation against the current project. When your work is saved, an explicit request naming a local branch can switch to it, create it, or rename an unpublished branch immediately. Publishing, deleting, integrating changes, and rewriting history still require review. The assistant cannot run arbitrary shell commands.
+
+Choose **What should I do next?** in the assistant panel for guidance based on the local project. This shortcut works without an API key and sends nothing to the provider.
 
 OpenAI API use is billed by OpenAI to your account. A ChatGPT subscription does not include API usage. Before you use the assistant with a repository, review what will be shared: requests can include file and branch names, recent commit information, unsaved diffs, full contents of new files, and conflicted file contents. GitCat checks for common secret patterns locally, but that check cannot guarantee that a repository contains no sensitive data. The app stores the API key using Electron's secure storage when available and does not save it as plain text when secure storage is unavailable.
 

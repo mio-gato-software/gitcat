@@ -32,7 +32,7 @@ import { buildCommitGraph, familyColour, maxLanes } from "../shared/commit-graph
 import { graphWorktrees, withWorktreeWork, worktreeWipHash } from "../shared/worktree-graph";
 import { pullRequestReference } from "../shared/repository-activity";
 import { syncDestinations } from "../shared/remote-sync";
-import { workOverview, type NextActionId } from "../shared/work-overview";
+import { describeNextStep, workOverview, type NextActionId } from "../shared/work-overview";
 import { completionSummary, planSummary, type CompletionSummary } from "../shared/plan-summary";
 import { refChips } from "../shared/ref-chips";
 import { canDiscardFileChange, isPartlyStaged, isUntracked } from "../shared/selected-changes";
@@ -337,8 +337,6 @@ const unavailableReasonKeys: Record<ProjectUnavailableReason, { reason: MessageK
   not_repository: { reason: "unavailableNotRepository", next: "unavailableNotRepositoryNext", short: "reasonShortNotRepository" }
 };
 
-const baseBranchNames = ["main", "master", "develop", "trunk"];
-
 /**
  * The panel offers what this repository needs right now, so the shortcuts never repeat what the
  * history and changes views already show. They are still ordinary requests: the model decides what
@@ -348,9 +346,7 @@ function suggestionsFor(snapshot: RepoSnapshot, t: Translate): Suggestion[] {
   const current = snapshot.branches.find((branch) => branch.isCurrent);
   const branch = current?.name ?? snapshot.currentBranch;
   // A branch that only exists on a remote cannot be merged into anything yet, so it is no base.
-  const base = baseBranchNames
-    .map((name) => snapshot.branches.find((item) => item.name === name))
-    .find((item) => item && !item.isCurrent && item.presence !== "remote");
+  const base = snapshot.branches.find(item => item.name === snapshot.defaultBranch && !item.isCurrent && item.presence !== "remote");
   const options: Suggestion[] = [];
 
   if (snapshot.isRebasing) options.push({
@@ -387,7 +383,7 @@ function suggestionsFor(snapshot: RepoSnapshot, t: Translate): Suggestion[] {
     label: t("publishRepository"),
     question: t("publishRepositoryQuestion")
   });
-  if (base) options.push({
+  if (base && !base.mergedInto.includes(branch) && !snapshot.pending && !snapshot.isDirty) options.push({
     key: "merge",
     icon: GitMerge,
     label: t("mergeBranchTo", { name: base.name, target: branch }),
@@ -418,7 +414,7 @@ function suggestionsFor(snapshot: RepoSnapshot, t: Translate): Suggestion[] {
     question: t("reviewRepositoryQuestion", { branch })
   });
 
-  return options.slice(0, 3);
+  return options.slice(0, 2);
 }
 
 export default function App() {
@@ -1021,8 +1017,17 @@ export default function App() {
     if (!path || planning) return undefined;
     const turnId = addTurn(path, question, reveal);
     try {
-      const plan = await loader();
-      if (plan.repoPath !== path) throw new Error(t("planOtherRepository"));
+      const prepared = await loader();
+      if (prepared.repoPath !== path) throw new Error(t("planOtherRepository"));
+      // A delayed reply must never switch branches in a project the person left or saw change.
+      const current = snapshotRef.current;
+      const branchAction = ["checkout", "create_branch", "rename_branch"].includes(prepared.operation);
+      const reviewBranch = branchAction && prepared.allowed && (current?.path !== path
+        || current.stateId !== prepared.stateId || snapshot?.stateId !== prepared.stateId);
+      const plan = reviewBranch ? { ...prepared, requiresConfirmation: true } : prepared;
+      if (!reveal && !review && current?.path === path && (plan.requiresConfirmation || !plan.allowed) && !saveSelected) {
+        setInspectorTab("assistant");
+      }
       if (plan.answer) {
         updateTurn(path, turnId, (turn) => ({ ...turn, answer: plan.answer, answerDetails: plan.answerDetails, answerCommit: plan.answerCommit,
           private: plan.localAnswer || plan.workingContextUsed, withheld: plan.withheld, status: "completed" }));
@@ -1040,7 +1045,7 @@ export default function App() {
         detail: plan.summary,
         tone: plan.kind === "refusal" ? "warning" : "neutral"
       });
-      // Nothing to weigh up: a plan that changes no work does not need a click to say so.
+      // Immediate actions still use the issued plan, stale-state checks and activity history.
       if (unattended) await runPlan(turnId, plan);
       return plan;
     } catch (error) {
@@ -1127,7 +1132,9 @@ export default function App() {
     const plan = await showPlan(question, () => requestAssistantPlan(path, question, context), path);
     if (plan && plan.stateId !== snapshot.stateId) await refreshProject(path, false);
     // When the assistant could not answer, what was typed comes back, unless something new was typed meanwhile.
-    if (!plan || plan.assistantUnavailable || plan.workingChangesRequired) setRequest((current) => current || question);
+    if (snapshotRef.current?.path === path && (!plan || plan.assistantUnavailable || plan.workingChangesRequired)) {
+      setRequest((current) => current || question);
+    }
   };
 
   const prepare = async (operation: Operation, args: Record<string, string> = {}, question?: string) => {
@@ -1185,7 +1192,7 @@ export default function App() {
         // Remote preparation fetches before binding the plan; show those same facts during review.
         if (operation === "sync_remote") await refreshProject(path, false);
       }
-    }, path, { localRecovery: snapshot.pending?.kind === "revert" && ["abort_operation", "continue_operation", "skip_operation"].includes(operation) });
+    }, path, { reveal: false, localRecovery: snapshot.pending?.kind === "revert" && ["abort_operation", "continue_operation", "skip_operation"].includes(operation) });
   };
 
   const openSync = (ref?: string, name?: string) => {
@@ -1473,7 +1480,12 @@ export default function App() {
       } else {
         // The model still reads what Git printed; the person reads what changed and what is left.
         const outcome = result.output || completion.headline;
-        updateTurn(plan.repoPath, turnId, (turn) => ({ ...turn, outcome, completion, output: result.output, private: result.withheldFromAssistant, status: "completed" }));
+        if (plan.source === "guardrail" && !plan.requiresConfirmation) {
+          // A button click is already recorded in Activity. Keep it out of the person's chat.
+          setConversations(items => ({ ...items, [plan.repoPath]: (items[plan.repoPath] ?? []).filter(turn => turn.id !== turnId) }));
+        } else {
+          updateTurn(plan.repoPath, turnId, (turn) => ({ ...turn, outcome, completion, output: result.output, private: result.withheldFromAssistant, status: "completed" }));
+        }
         addActivity({ label: t("actionExecuted"), detail: completion.headline, tone: "success" });
         if (plan.steps.some((step) => step.operation === "commit")) clearDeliveryDraft();
       }
@@ -1561,6 +1573,21 @@ export default function App() {
     const path = snapshot.path;
     const args = { path: file.path, version: file.version };
     void showPlan(t("discardFileChangesReview", { path: file.path }), () => window.gitcat.prepareOperation(path, "discard_file", args, locale), path, { review: true, reveal: false });
+  };
+
+  // This fixed shortcut uses Git directly. Typed questions still go through the language model.
+  const showNextStep = async () => {
+    if (!snapshot || planning) return;
+    const path = snapshot.path;
+    const id = addTurn(path, t("assistantNextStep"));
+    try {
+      const fresh = await window.gitcat.getSnapshot(path);
+      updateSnapshot(path, fresh);
+      const answer = describeNextStep(fresh, locale, { fetchedAt: active?.fetchedAt });
+      updateTurn(path, id, turn => ({ ...turn, answer, status: "completed" }));
+    } catch (error) {
+      updateTurn(path, id, turn => ({ ...turn, error: cleanError(error, t("fallbackRefresh")), status: "error" }));
+    }
   };
 
   /** Suggestions are ordinary questions: the model answers them, in whatever language they arrive. */
@@ -1877,7 +1904,9 @@ export default function App() {
                 : activeFocus
                   ? <CommitInspector key={activeFocus.commit.hash} commit={activeFocus.commit} snapshot={snapshot} known={graphCommits} onFocus={(commit) => focusOn({ kind: "commit", commit }, true)} onOpen={(file) => setModalCommit({ commit: activeFocus.commit, file })} />
                   : <div className="graph-empty"><GitCommitHorizontal size={26} /><strong>{t("noCommitSelected")}</strong><span>{t("noCommitSelectedHint")}</span></div>}
-            </div> : <div className="assistant-body">{config.configured ? <p className="assistant-copy">{t("assistantConfiguredCopy")}</p> : <AssistantSetupCard onConnect={openSettings} />}{conversation.length === 0 && config.configured && <div className="suggestion-list">{suggestionsFor(snapshot, t).map((suggestion) => <button key={suggestion.key} onClick={() => "question" in suggestion ? askSuggestion(suggestion.question) : setInputDialog(suggestion.dialog)} disabled={planning} title={"question" in suggestion ? suggestion.question : suggestion.label}><suggestion.icon size={15} /><span>{suggestion.label}</span></button>)}</div>}<div className="conversation-toolbar"><span>{conversation.length ? counted(t, conversation.length, "message", "messages") : t("newConversation")}</span><button onClick={() => void openSharingReview()} disabled={!config.configured}><Eye size={12} /> {t("sharingOpen")}</button><button onClick={() => setConversations((items) => ({ ...items, [snapshot.path]: [] }))} disabled={!conversation.length || planning}><Trash2 size={12} /> {t("clearConversation")}</button></div><div className="conversation" aria-live="polite">{conversation.map((turn) => <ConversationEntry key={turn.id} turn={turn} snapshot={snapshot} busy={planning} configured={config.configured} onRecoveryAction={(action) => void runRecoveryAction(turn.id, turn, action)} onApply={(plan) => void applyPlan(turn.id, plan)} onShowCommit={(commit) => setModalCommit({ commit })} onAskAssistant={turn.recoveryFailure && config.configured && !turn.answer && !turn.plan ? () => void consultRecovery(snapshot.path, turn.id, turn.recoveryFailure!) : undefined} onDismiss={() => updateTurn(snapshot.path, turn.id, (item) => ({ ...item, status: "cancelled", outcome: t("planDiscarded") }))} />)}<div ref={conversationEnd} /></div></div>}
+            </div> : <div className="assistant-body">{config.configured ? <p className="assistant-copy">{t("assistantConfiguredCopy")}</p> : <AssistantSetupCard onConnect={openSettings} />}{(!config.configured || !conversation.length) && <div className="suggestion-list">
+              <button data-action="next-step" disabled={planning} onClick={() => void showNextStep()}><Sparkles size={15} /><span>{t("assistantNextStep")}</span></button>
+              {config.configured && suggestionsFor(snapshot, t).map((suggestion) => <button key={suggestion.key} onClick={() => "question" in suggestion ? askSuggestion(suggestion.question) : setInputDialog(suggestion.dialog)} disabled={planning} title={"question" in suggestion ? suggestion.question : suggestion.label}><suggestion.icon size={15} /><span>{suggestion.label}</span></button>)}</div>}<div className="conversation-toolbar"><span>{conversation.length ? counted(t, conversation.length, "message", "messages") : t("newConversation")}</span><button onClick={() => void openSharingReview()} disabled={!config.configured}><Eye size={12} /> {t("sharingOpen")}</button><button onClick={() => setConversations((items) => ({ ...items, [snapshot.path]: [] }))} disabled={!conversation.length || planning}><Trash2 size={12} /> {t("clearConversation")}</button></div><div className="conversation" aria-live="polite">{conversation.map((turn) => <ConversationEntry key={turn.id} turn={turn} snapshot={snapshot} busy={planning} configured={config.configured} onRecoveryAction={(action) => void runRecoveryAction(turn.id, turn, action)} onApply={(plan) => void applyPlan(turn.id, plan)} onShowCommit={(commit) => setModalCommit({ commit })} onAskAssistant={turn.recoveryFailure && config.configured && !turn.answer && !turn.plan ? () => void consultRecovery(snapshot.path, turn.id, turn.recoveryFailure!) : undefined} onDismiss={() => updateTurn(snapshot.path, turn.id, (item) => ({ ...item, status: "cancelled", outcome: t("planDiscarded") }))} />)}<div ref={conversationEnd} /></div></div>}
             <div className="chat-compose"><textarea aria-label={t("assistantRequest")} disabled={!config.configured} value={request} onChange={(event) => setRequest(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void propose(request); } }} placeholder={config.configured ? t("assistantPlaceholder") : t("configureAssistantPlaceholder")} rows={2} /><button className="send-button" aria-label={t("prepareRequest")} onClick={() => void propose(request)} disabled={planning || !request.trim() || !config.configured}>{planning ? <LoaderCircle className="spin" size={16} /> : <Send size={16} />}</button></div>
           </aside>
         </main>
@@ -1885,9 +1914,17 @@ export default function App() {
       </>}
       <OperationStatus path={snapshot?.path} t={t} />
       {shareReview && snapshot?.path===shareReview.path && <ShareReview snapshot={snapshot} head={shareReview.head} locale={locale} onClose={()=>setShareReview(undefined)} onUpdated={value=>updateSnapshot(value.path,value)} />}
-      {switchWork && <SwitchWork key={`${switchWork.path}\0${switchWork.target}`} {...switchWork} locale={locale} onClose={()=>setSwitchWork(undefined)} onSave={()=>{setSwitchWork(undefined);beginDelivery(false);}} onPrepare={request=>{
-        const path=switchWork.path;setSwitchWork(undefined);
-        void showPlan(locale==='es'?'Revisar trabajo sin terminar':'Review unfinished work',()=>window.gitcat.prepareSwitchWork(path,request,locale),path,{ review: true });
+      {switchWork && <SwitchWork key={`${switchWork.path}\0${switchWork.target}`} {...switchWork} locale={locale} onClose={()=>setSwitchWork(undefined)} onSave={()=>{setSwitchWork(undefined);beginDelivery(false);}} onPrepare={(request, previewState)=>{
+        const path = switchWork.path;
+        setSwitchWork(undefined);
+        const carry = request.mode === "carry";
+        void showPlan(carry ? t("switchBranch", { name: switchWork.target }) : locale === "es" ? "Revisar trabajo sin terminar" : "Review unfinished work", async () => {
+          const plan = await window.gitcat.prepareSwitchWork(path, request, locale);
+          // “Take changes with me” already chose the exact files and destination shown in the dialog.
+          const chosen = carry && plan.stateId === previewState && plan.switchWork?.mode === "carry"
+            && plan.steps.length === 1 && plan.operation === "checkout" && plan.args.name === switchWork.target;
+          return chosen ? { ...plan, requiresConfirmation: false } : plan;
+        }, path, { review: true, reveal: !carry });
       }} />}
       {worktreesPath && projects.find(project => project.snapshot.path === worktreesPath) && <Worktrees
         snapshot={projects.find(project => project.snapshot.path === worktreesPath)!.snapshot} locale={locale}
@@ -2426,7 +2463,7 @@ function BranchPanel({ snapshot, busy, selected, onSelect, onCreate, onActivate,
         title={t("mergedHiddenTitle", { count: merged.length, branch: snapshot.defaultBranch ?? "" })}
       >{hideMerged ? <EyeOff size={12} /> : <Eye size={12} />}<span>{t("mergedBranches")}</span><span className="merged-count">{merged.length}</span></button>}
     </div>
-    {/* Sugerencias, nunca acciones: cada renombrado se confirma por separado y con su comando delante. */}
+    {/* Each suggestion needs its own explicit click. */}
     {!filtering && suggestions.length > 0 && <button className="more-suggestions" aria-expanded={showSuggestions} onClick={() => setShowSuggestions((value) => !value)}>
       <Lightbulb size={12} /><span>{showSuggestions ? t("fewerSuggestions") : t("moreSuggestions", { count: suggestions.length })}</span><ChevronRight size={12} className={`branch-chevron ${showSuggestions ? "open" : ""}`} />
     </button>}
@@ -2450,11 +2487,7 @@ function BranchPanel({ snapshot, busy, selected, onSelect, onCreate, onActivate,
   </div>;
 }
 
-/**
- * A remark about the repository's own naming, with the rename it would take. It never renames on its
- * own: each branch is a separate plan the user confirms with the Git command in front of them, and
- * dismissing the card is remembered so the same remark is not made twice.
- */
+/** Each suggestion shows the exact old and new local names before the user chooses it. */
 function NamingSuggestion({ suggestion, busy, onRename, onDismiss }: {
   suggestion: BranchSuggestion; busy: boolean; onRename: (from: string, to: string) => void; onDismiss: () => void;
 }) {
@@ -3740,13 +3773,21 @@ function PlanGoal({ plan, snapshot }: { plan: ActionPlan; snapshot?: RepoSnapsho
 function PlanCard({ plan, snapshot, onApply, onDismiss, busy, confirmLabel }: { plan: ActionPlan; snapshot?: RepoSnapshot; onApply: () => Promise<void>; onDismiss: () => void; busy: boolean; confirmLabel?: string }) {
   const { t } = useI18n();
   const asking = plan.kind === "question";
+  if (!plan.allowed && asking && !plan.effects?.length && !plan.withheld?.length && !plan.repositoryPlan) {
+    return <p className="assistant-answer">{plan.rationale}</p>;
+  }
+  if (plan.allowed && !plan.requiresConfirmation) {
+    return <p className="plan-running" role="status"><LoaderCircle className="spin" size={12} /> {plan.steps[0]?.summary ?? plan.summary}</p>;
+  }
   const push = plan.allowed && plan.requiresConfirmation ? plan.steps.find((step) => step.operation === "push") : undefined;
   const directPush = push?.pushDestination?.urls.length && !push.pushDestination.remote;
   const target = plan.steps.length === 1 ? push?.pushDestination : undefined;
   const branch = target?.targetRef?.replace(/^refs\/heads\//, "");
   const destination = target?.remote ? [target.remote, branch].filter(Boolean).join("/") : target?.urls.length === 1 ? target.urls[0] : undefined;
   const label = confirmLabel ?? (destination ? t("publishToDestination", { destination })
-    : plan.operation === "discard_file" ? t("discardFileChanges") : t("confirmAction"));
+    : plan.operation === "discard_file" ? t("discardFileChanges")
+    : plan.steps.length === 1 && ["checkout", "create_branch", "rename_branch", "merge", "delete_branch", "pull", "stash_push"].includes(plan.operation)
+      ? plan.steps[0].summary : t("confirmAction"));
   return <div className={`plan-card ${plan.allowed ? "allowed" : asking ? "asking" : "rejected"}`}><div className="plan-header"><div className="plan-icon">{plan.allowed ? <Sparkles size={15} /> : asking ? <MessageCircle size={15} /> : <AlertTriangle size={15} />}</div><div><strong>{plan.summary}</strong><span>{plan.source === "llm" ? t("interpretedByProvider") : t("directAction")}</span></div><button className="mini-icon" onClick={onDismiss} aria-label={asking ? t("dismissQuestion") : t("dismissPlan")}><X size={14} /></button></div><p>{plan.rationale}</p>{plan.withheld && plan.withheld.length > 0 && <p className="withheld-note">{t("withheldNote", { files: withheldText(plan.withheld, t) })}</p>}
     {plan.allowed && <PlanGoal plan={plan} snapshot={snapshot} />}
     {(plan.completedEarlier?.length || plan.effects?.length) ? <ul className="plan-effects">
@@ -3760,10 +3801,7 @@ function PlanCard({ plan, snapshot, onApply, onDismiss, busy, confirmLabel }: { 
       {plan.allowed && <><span className="technical-label">{t("technicalCommands")}</span><ol className="technical-commands">{plan.steps.map((step, index) => <li key={`${step.command}-${index}`}><code>{step.command}</code></li>)}</ol></>}
       {plan.repositoryPlan && <><span className="technical-label">{t("technicalRepositoryPlan")}</span><pre className="repository-plan-json">{JSON.stringify(plan.repositoryPlan, null, 2)}</pre></>}
     </details>}
-    {/* A plan with nothing to confirm is already running, so it offers no button that could decide otherwise. */}
-    {plan.allowed && !plan.requiresConfirmation
-      ? <p className="plan-running"><LoaderCircle className="spin" size={12} /> {t("runningWithoutConfirmation")}</p>
-      : plan.allowed ? <div className="plan-actions"><button className="ghost-button" onClick={onDismiss}>{t("cancel")}</button><button className="primary-button" onClick={() => void onApply()} disabled={busy}>{busy ? <LoaderCircle className="spin" size={14} /> : <Check size={14} />} {label}</button></div>
+    {plan.allowed ? <div className="plan-actions"><button className="ghost-button" onClick={onDismiss}>{t("cancel")}</button><button className="primary-button" onClick={() => void onApply()} disabled={busy}>{busy ? <LoaderCircle className="spin" size={14} /> : <Check size={14} />} {label}</button></div>
       : asking ? <p className="plan-hint">{t("answerBelow")}</p>
       : <button className="ghost-button plan-close" onClick={onDismiss}>{t("understood")}</button>}</div>;
 }
@@ -4039,7 +4077,7 @@ function InputModal({ dialog, branches, onChange, onClose, onSubmit }: { dialog:
       {options.length > 0 && <datalist id="branch-options">{options.map((option) => <option value={option} key={option} />)}</datalist>}
       {hint && <p className="naming-hint" role="status"><Lightbulb size={12} /><span>{t("repositoryUses", { prefix: hint.canonical, count: counted(t, hint.count, "branch", "branches"), suggestion: `${hint.canonical}/…` })} <button type="button" onClick={() => onChange(`${hint.canonical}/${dialog.value.trim().slice(hint.typed.length + 1)}`)}><code>{hint.canonical}/…</code></button></span></p>}
       <div className="modal-actions"><button type="button" className="ghost-button" onClick={onClose}>{t("cancel")}</button>
-        <button className="primary-button" disabled={!dialog.value.trim()}>{remote ? <Cloud size={14} /> : <GitBranch size={14} />} {t("prepare")}</button>
+        <button className="primary-button" disabled={!dialog.value.trim()}>{remote ? <Cloud size={14} /> : <GitBranch size={14} />} {t(dialog.operation === "create_branch" ? "createAndSwitch" : dialog.operation === "rename_branch" ? "rename" : "prepare")}</button>
       </div>
     </form>
   </div>;

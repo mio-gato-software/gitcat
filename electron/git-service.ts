@@ -1,6 +1,7 @@
 import { branchArguments, isBranchNameSafe, parseBranchOperation, validateBranchOperation, type BranchOperation } from "./branch-operation.js";
 import { displayPushAddress, parsePushOperation, pushArguments, pushRepository, readDirectPushEndpoints, readPushDestination, readRemoteUrls, validatePushOperation, verifiedTransportRemote, verifyInitialPushUrl, type PushOperation } from "./push-destination.js";
 import { assistantQueryArguments, parseAssistantCommand, type AssistantCommand } from "./assistant-git-command.js";
+import { describeNextStep } from "../shared/work-overview.js";
 import { describePatchMatches, describeRepositoryFacts, inspectBranches, inspectFileHistory, inspectGit, parseAssistantRead, type AssistantFinding, type AssistantRead, type CommitRead } from "./assistant-inspection.js";
 import { conflictResolutionEffect, walkPlanSteps } from "../shared/plan-summary.js";
 import type { ConflictResolutionAction } from "../shared/types.js";
@@ -1647,11 +1648,20 @@ function unavailableReason(error: unknown): AssistantUnavailable {
 }
 
 function assistantFailureText(error: unknown, reason: AssistantUnavailable, locale: Locale) {
+  const problem = connectionProblem(error).kind;
+  if (problem === "invalid_key" || problem === "unknown_model" || problem === "no_access" || problem === "billing") {
+    return localized(locale, "No pude conectar con el asistente. Revisa el acceso y el modelo en Configuración.",
+      "I couldn’t connect to the assistant. Check access and the model in Settings.");
+  }
   if (reason === "invalid_response") return localized(locale,
-    "El proveedor devolvió una respuesta que no cumple el esquema del plan. Vuelve a intentarlo.",
-    "The provider returned a response in a format GitCat could not use for a plan. Try again.");
-  const detail = error instanceof Error ? error.message : localized(locale, "error desconocido", "unknown error");
-  return localized(locale, `No pude consultar el proveedor LLM: ${detail}`, `I could not query the LLM provider: ${detail}`);
+    "No pude interpretar la respuesta del asistente. Puedes reintentar tu petición.",
+    "I couldn’t interpret the assistant’s response. You can retry your request.");
+  if (reason === "unreachable" || reason === "timeout" || problem === "outage" || problem === "rate_limited") {
+    return localized(locale, "El asistente no está disponible ahora. Puedes reintentar en un momento o usar los botones de GitCat.",
+      "The assistant is unavailable right now. Try again shortly or use GitCat’s controls.");
+  }
+  return localized(locale, "No pude completar la petición. Puedes reintentar o usar los botones de GitCat.",
+    "I couldn’t complete the request. You can retry or use GitCat’s controls.");
 }
 
 /**
@@ -2522,6 +2532,12 @@ async function prepareModelPlan(
 ): Promise<ActionPlan> {
   const fallbackRefusal = localized(locale, LAST_RESORT_REFUSAL, LAST_RESORT_REFUSAL_EN);
   const answerLocale = plan.answerLanguage || locale;
+  if (plan.intent === "explain") {
+    if (plan.steps.length || plan.reads?.length || !plan.reply.trim()) {
+      throw new ProviderError("invalid_response", "An explanation must contain only a reply.");
+    }
+    return bindPlan(snapshot, answerDraft(plan.reply.trim(), localized(answerLocale, "Concepto de Git", "Git concept")));
+  }
   if (plan.intent === "answer") {
     let reads = plannedAnswerReads(plan);
     if (!retried && (!reads.length || reads.some(read => read === undefined))) {
@@ -3321,15 +3337,74 @@ export async function planAction(cwd: string, request: string, context: Conversa
   if (!sharingAcknowledged(snapshot.path, includeWorkingChanges ? "changes" : "metadata")) return sharingRequiredPlan(snapshot, language);
   const notes = newNotes(includeWorkingChanges);
   try {
-    const plan = await requestPlan(request, snapshot, context, [], notes);
-    return withNotes(await prepareModelPlan(plan, snapshot, request, context, language, notes), notes);
+    let plan: ModelPlan;
+    let repaired = false;
+    try {
+      plan = await requestPlan(request, snapshot, context, [], notes);
+    } catch (error) {
+      if (!(error instanceof ProviderError && error.reason === "invalid_response")) throw error;
+      // Retry interpretation once. Never replay a Git operation, or use a repaired response for an automatic write.
+      repaired = true;
+      plan = await requestPlan(request, snapshot, context, [
+        { field: "response", problem: "Return one complete object matching the schema, including all required fields." }
+      ], notes, providerLimits.recoveryMs);
+    }
+    const result = await prepareModelPlan(plan, snapshot, request, context, language, notes, repaired);
+    const direct = !repaired && !includeWorkingChanges && explicitlyNamedBranch(plan, result, request, snapshot.currentBranch);
+    if (direct && result.operation === "checkout" && result.args.name === snapshot.currentBranch) {
+      return bindPlan(snapshot, answerDraft(localized(language,
+        `Ya estás en ${result.args.name}.`, `You’re already on ${result.args.name}.`)));
+    }
+    if (direct) {
+      try {
+        validateExecution(result, snapshot, language);
+      } catch (error) {
+        return bindPlan(snapshot, asking(error instanceof Error ? error.message : String(error),
+          localized(language, "Revisar la rama", "Check the branch")));
+      }
+      return withNotes(routineBranchPlan(result, snapshot), notes);
+    }
+    return withNotes(result, notes);
   } catch (error) {
+    if (error instanceof OperationCancelled) throw error;
     const reason = unavailableReason(error);
-    return bindPlan(snapshot, {
-      ...refused(assistantFailureText(error, reason, language), "llm"),
-      assistantUnavailable: reason
+    const message = assistantFailureText(error, reason, language);
+    // The repository can change during a slow request. Only recommend a next step from a fresh read.
+    const fresh = await getSnapshot(cwd).catch(failure => {
+      if (failure instanceof OperationCancelled) throw failure;
+      return undefined;
+    });
+    return bindPlan(fresh ?? snapshot, {
+      ...refused(message, "llm"),
+      assistantUnavailable: reason,
+      answer: fresh ? [message, describeNextStep(fresh, language)].join("\n\n") : message,
+      localAnswer: true
     });
   }
+}
+
+// Only a fresh user action can opt in here. Recovery, retries and sequences keep their review.
+const routineBranches = new Set<Operation>(["checkout", "create_branch", "rename_branch"]);
+
+/** The model interprets intent. A name inferred from context or invented by the model still gets a review. */
+function explicitlyNamedBranch(plan: ModelPlan, result: ActionPlan, request: string, currentBranch: string) {
+  if (!plan.explicitAction || plan.intent !== "git_operation" || plan.steps.length !== 1
+      || plan.steps[0].operation !== result.operation || planIssues(plan).length || plan.reads?.length || plan.reply.trim()
+      || !result.allowed || result.steps.length !== 1 || !routineBranches.has(result.operation)) return false;
+  const { name, to } = result.args;
+  if (Object.entries(plan.steps[0].args).some(([key, value]) => value && key !== "name" && !(to && key === "to"))) return false;
+  const names = request.match(/[A-Za-z0-9._/@-]+/g)?.map(token => token.replace(/\.$/, "")) ?? [];
+  return names.includes(to || name) && (!to || name === currentBranch || names.includes(name));
+}
+
+function routineBranchPlan(plan: ActionPlan, snapshot: RepoSnapshot): ActionPlan {
+  if (!plan.allowed || plan.steps.length !== 1 || !routineBranches.has(plan.operation) || plan.risk === "high"
+      || snapshot.pending || snapshot.conflicts.length || snapshot.currentBranch === "HEAD" || !snapshot.head
+      || snapshot.isDirty || plan.effects?.length || plan.args.ref) return plan;
+  const branch = snapshot.branches.find(item => item.name === plan.args.name);
+  if (plan.operation !== "create_branch" && (!branch || branch.presence === "remote" || branch.checkedOutIn)) return plan;
+  if (plan.operation === "rename_branch" && (branch?.presence !== "local" || branch.upstream || isProtectedBranch(branch.name))) return plan;
+  return { ...plan, requiresConfirmation: false };
 }
 
 /** Only structured operations qualify. Free-form options and Git configuration can write files
@@ -3555,11 +3630,11 @@ export async function prepareOperation(cwd: string, operation: Operation, args: 
         "Tus cambios actuales en otros archivos se conservan. El stash se recupera en la rama actual y solo se elimina si termina bien.",
         "Your current changes in other files are kept. The stash is restored onto the current branch and removed only after success.")] : [])]
     : [];
-  return bindPlan(snapshot, {
+  return routineBranchPlan(bindPlan(snapshot, {
     ...draft,
     steps: await bindPushDestinations(snapshot, draft.steps),
     ...(effects.length ? { effects: [...(draft.effects ?? []), ...effects] } : {})
-  });
+  }), snapshot);
 }
 
 /**

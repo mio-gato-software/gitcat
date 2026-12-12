@@ -101,6 +101,62 @@ test("guardar la configuración verifica la key y el modelo contra el proveedor"
   assert.equal(requests.length, 1);
 });
 
+test("una petición explícita de rama local se ejecuta una vez y rechaza cambios posteriores", async t => {
+  const path = mkdtempSync(join(tmpdir(), "gitcat-local-action-"));
+  t.after(() => rmSync(path, { recursive: true, force: true }));
+  execFileSync("git", ["clone", "-q", repo, path]);
+  const run = (...args) => execFileSync("git", args, { cwd: path, encoding: "utf8" }).trim();
+  const ask = async (question, operation, args, extra = {}) => {
+    reply(plan({ explicitAction: true, steps: [step(operation, args)], ...extra }));
+    return service.planAction(path, question);
+  };
+  const create = await ask("Crea la rama feature/lista", "create_branch", { name: "feature/lista" });
+  assert.equal(create.requiresConfirmation, false);
+  assert.equal((await service.executePlan(path, create)).snapshot.currentBranch, "feature/lista");
+  const same = await ask("Cambia a feature/lista", "checkout", { name: "feature/lista" });
+  assert.match(same.answer, /Ya estás en feature\/lista/);
+  assert.deepEqual(same.steps, []);
+  const rename = await ask("Renombra la rama actual a feature/listo", "rename_branch", { name: "feature/lista", to: "feature/listo" });
+  assert.equal(rename.requiresConfirmation, false);
+  assert.equal((await service.executePlan(path, rename)).snapshot.currentBranch, "feature/listo");
+  const checkout = await ask("Vuelve a main", "checkout", { name: "main" });
+  assert.equal(checkout.requiresConfirmation, false);
+  assert.equal((await ask("Cambia a la otra", "checkout", { name: "main" })).requiresConfirmation, true);
+  assert.equal((await ask("Revisa cómo cambiar a main", "checkout", { name: "main" }, { explicitAction: false })).requiresConfirmation, true);
+  assert.equal((await ask("Borra feature/listo", "delete_branch", { name: "feature/listo" })).requiresConfirmation, true);
+  assert.equal((await ask("Cambia a main y publica", "checkout", {}, {steps: [step("checkout", {name: "main"}), step("push")]})).requiresConfirmation, true);
+  writeFileSync(join(path, "local.txt"), "conservar");
+  await assert.rejects(service.executePlan(path, checkout), service.StalePlanError);
+  assert.equal((await ask("Cambia a main", "checkout", { name: "main" })).requiresConfirmation, true);
+  assert.equal(run("branch", "--show-current"), "feature/listo");
+  assert.equal(readFileSync(join(path, "local.txt"), "utf8"), "conservar");
+});
+
+test("el asistente explica conceptos sin pedir lecturas ficticias y recomienda desde Git", async () => {
+  reply(plan({ intent: "explain", reply: "Una rama permite trabajar en paralelo sin cambiar la principal." }));
+  const explanation = await service.planAction(repo, "¿Para qué sirve una rama?");
+  assert.match(explanation.answer, /trabajar en paralelo/);
+  assert.equal(explanation.steps.length, 0);
+  assert.equal(requests.length, 1);
+  assert.equal(coverageRequests.length, 0);
+  reply(plan({ intent: "answer", reads: [{ kind: "repository", args: ["branches", "next_step"] }], reply: "Falso" }));
+  const advice = await service.planAction(repo, "¿Qué ramas hay y qué hago ahora?");
+  assert.match(advice.answer, /Ramas locales: main/);
+  assert.match(advice.answer, /guardado en este equipo/);
+  assert.doesNotMatch(advice.answer, /Falso/);
+  assert.deepEqual(advice.steps, []);
+});
+
+test("un formato inválido se recupera una vez sin autorizar escrituras", async () => {
+  reply("bad response");
+  reply(plan({ explicitAction: true, steps: [step("create_branch", { name: "qa/repaired" })] }));
+  const result = await service.planAction(repo, "crea qa/repaired");
+  assert.equal(requests.length, 2);
+  assert.equal(result.allowed, true);
+  assert.equal(result.requiresConfirmation, true);
+  assert.equal(git("branch", "--list", "qa/repaired"), "");
+});
+
 test("una petición en inglés se convierte en una operación Git", async () => {
   reply(plan({
     intent: "git_operation", steps: [step("checkout", { name: "main" })],
@@ -109,7 +165,7 @@ test("una petición en inglés se convierte en una operación Git", async () => 
   const result = await service.planAction(repo, "hey, put me on the main branch please");
   assert.equal(result.allowed, true);
   assert.equal(result.operation, "checkout");
-  assert.equal(result.command, "git switch main");
+  assert.equal(result.command, "git switch --no-overwrite-ignore main");
   assert.equal(result.summary, "Switch to main");
   assert.equal(result.source, "llm");
 });
@@ -213,33 +269,36 @@ test("un nombre de rama peligroso vuelve al modelo en vez de ejecutarse", async 
   assert.match(result.rationale, /¿Cuál quieres borrar\?/);
 });
 
-test("una respuesta truncada por tokens se reporta, no se disfraza de rechazo", async () => {
+test("una respuesta truncada ofrece reintentar y conserva la orientación local", async () => {
   queue.push({ payload: { status: "incomplete", incomplete_details: { reason: "max_output_tokens" }, output: [{ type: "reasoning", summary: [] }] } });
   const result = await service.planAction(repo, "¿qué ramas hay?");
   assert.equal(result.allowed, false);
-  assert.match(result.rationale, /agotó su presupuesto de tokens/);
+  assert.match(result.answer, /reintentar/);
   assert.doesNotMatch(result.rationale, /plan local/);
 });
 
 test("un JSON que no cumple el esquema no activa ningún planificador local", async () => {
   reply({ allowed: true, operation: "push" });
+  reply({ allowed: true, operation: "push" });
   const result = await service.planAction(repo, "sube los cambios");
   assert.equal(result.allowed, false);
   assert.equal(result.assistantUnavailable, "invalid_response");
-  assert.match(result.rationale, /no cumple el esquema del plan/);
+  assert.equal(requests.length, 2);
+  assert.match(result.answer, /interpretar la respuesta/);
   assert.doesNotMatch(result.rationale, /No pude consultar/);
 });
 
 test("distingue un cuerpo inválido de un fallo de conexión", async () => {
-  queue.push({ jsonError: new SyntaxError("Invalid JSON") });
+  queue.push({ jsonError: new SyntaxError("Invalid JSON") }, { jsonError: new SyntaxError("Invalid JSON") });
   const malformed = await service.planAction(repo, "what branch am I on?", [], "en");
   assert.equal(malformed.assistantUnavailable, "invalid_response");
-  assert.match(malformed.rationale, /provider returned.*format/i);
+  assert.match(malformed.answer, /interpret the assistant/i);
 
   queue.push({ error: new TypeError("Network unavailable") });
   const disconnected = await service.planAction(repo, "what branch am I on?", [], "en");
   assert.equal(disconnected.assistantUnavailable, "unreachable");
-  assert.match(disconnected.rationale, /could not query/i);
+  assert.match(disconnected.answer, /unavailable.*\n\nEverything is saved/i);
+  assert.equal(disconnected.steps.length, 0);
 });
 
 test("el riesgo y la confirmación deterministas prevalecen sobre los del modelo", async () => {
@@ -357,7 +416,7 @@ test("git_command convierte switch -c en la misma operación que usa el botón",
   assert.equal(result.steps[0].operation, "create_branch");
   assert.equal(result.steps[0].argv, undefined);
   assert.equal(result.steps[0].command, "git switch -c libre");
-  assert.equal(result.requiresConfirmation, true, "crear una rama siempre pasa por la tarjeta");
+  assert.equal(result.requiresConfirmation, true, "una petición de comando libre se revisa");
 
   const execution = await service.executePlan(repo, result);
   assert.equal(execution.error, undefined, execution.error);
@@ -803,8 +862,8 @@ test("“merge this branch to main” se planifica y se ejecuta de principio a f
   const result = await service.planAction(repo, "merge this branch to main");
   assert.equal(requests.length, 1, "una sola pasada al modelo planifica toda la secuencia");
   assert.equal(result.allowed, true);
-  assert.deepEqual(result.steps.map((item) => item.command), ["git switch main", "git merge --no-edit -- feature/x"]);
-  assert.equal(result.command, "git switch main && git merge --no-edit -- feature/x");
+  assert.deepEqual(result.steps.map((item) => item.command), ["git switch --no-overwrite-ignore main", "git merge --no-edit -- feature/x"]);
+  assert.equal(result.command, "git switch --no-overwrite-ignore main && git merge --no-edit -- feature/x");
 
   const execution = await service.executePlan(repo, result);
   assert.equal(execution.error, undefined, execution.error);
@@ -823,7 +882,7 @@ test("el menú contextual prepara fusionar la rama elegida en la rama por defect
 
   const result = await service.prepareMergeToDefault(repo, "feature/context-menu");
   assert.equal(result.summary, "Merge feature/context-menu to main");
-  assert.deepEqual(result.steps.map((item) => item.command), ["git switch main", "git merge --no-edit -- feature/context-menu"]);
+  assert.deepEqual(result.steps.map((item) => item.command), ["git switch --no-overwrite-ignore main", "git merge --no-edit -- feature/context-menu"]);
 
   const execution = await service.executePlan(repo, result);
   assert.equal(execution.error, undefined, execution.error);
@@ -875,7 +934,7 @@ test("una fusión desde una rama sucia deja que el modelo decida si debe confirm
   assert.match(requests[0].instructions, /dirty\.txt/);
   assert.deepEqual(result.steps.map((item) => item.command), [
     'git add -A && git commit -m "Añade el cambio pendiente"',
-    "git switch main",
+    "git switch --no-overwrite-ignore main",
     "git merge --no-edit -- feature/dirty"
   ]);
 

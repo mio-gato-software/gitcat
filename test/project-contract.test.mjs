@@ -399,7 +399,9 @@ test("el asistente es opcional: interpretar sigue siendo del modelo y Git funcio
   assert.doesNotMatch(i18n, /LLM PROVIDER REQUIRED|PROVEEDOR LLM REQUERIDO/);
   // The assistant box explains how to connect instead of blocking; natural language still needs the model.
   assert.match(app, /config\.configured \? <p className="assistant-copy">\{t\("assistantConfiguredCopy"\)\}<\/p> : <AssistantSetupCard onConnect=\{openSettings\} \/>/);
-  assert.match(app, /conversation\.length === 0 && config\.configured &&/);
+  // The fixed next-step shortcut reads Git locally. Free-form suggestions still need the provider.
+  assert.match(app, /data-action="next-step".*showNextStep\(\)/);
+  assert.match(app, /config\.configured && suggestionsFor\(snapshot, t\)/);
   assert.match(app, /disabled=\{planning \|\| !request\.trim\(\) \|\| !config\.configured\}/);
   // Guided connection: a supported model or an advanced override, verified, with a reason and a retry.
   assert.match(app, /isSupportedModel\(config\.model\) \? "recommended" : "custom"/);
@@ -436,7 +438,7 @@ test("los fallos del proveedor se reportan, nunca se disfrazan de rechazo", asyn
   assert.match(service, /payload\?\.status === "incomplete"/);
   assert.match(service, /incomplete_details\?\.reason/);
   assert.match(service, /El proveedor devolvió una respuesta vacía/);
-  assert.match(service, /no cumple el esquema del plan/);
+  assert.match(service, /No pude interpretar la respuesta del asistente/);
   assert.doesNotMatch(service, /se generó y validó un plan local seguro/);
 });
 

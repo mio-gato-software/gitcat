@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -28,8 +28,8 @@ writeFileSync(join(repo, "a.txt"), "dos\n"); git("commit", "-qam", "dos");
 test("crear una rama desde un commit del grafo empieza en ese commit, no en HEAD", async () => {
   const plan = await service.prepareOperation(repo, "create_branch", { name: "arreglo/antiguo", from: first }, "es");
   assert.equal(plan.allowed, true);
-  assert.equal(plan.requiresConfirmation, true);
-  assert.equal(plan.command, `git switch -c arreglo/antiguo ${first}`);
+  assert.equal(plan.requiresConfirmation, false);
+  assert.equal(plan.command, `git switch --no-overwrite-ignore -c arreglo/antiguo ${first}`);
   const result = await service.executePlan(repo, plan, "es");
   assert.equal(result.error, undefined);
   assert.equal(git("branch", "--show-current"), "arreglo/antiguo");
@@ -53,7 +53,7 @@ test("renaming a branch previews the exact non-overwriting command and preserves
   await assert.rejects(service.prepareOperation(repo, "rename_branch", { name: "main", to: "primary" }, "en"), /cannot rename the default branch/);
 
   const plan = await service.prepareOperation(repo, "rename_branch", { name: "feature/original", to: "feature/renamed" }, "en");
-  assert.equal(plan.requiresConfirmation, true);
+  assert.equal(plan.requiresConfirmation, false);
   assert.equal(plan.command, "git branch -m -- feature/original feature/renamed");
   assert.equal(git("rev-parse", "feature/original"), first);
 
@@ -75,4 +75,31 @@ test("branch cleanup keeps a protected branch even when Git could delete it", as
   assert.equal((await service.executePlan(repo, plan, "en")).error, undefined);
   assert.equal(git("branch", "--list", "feature/cleanup"), "");
   assert.equal(git("rev-parse", "backup/keep"), first);
+});
+
+test("clean switches protect ignored files, dirty switches and published renames still get a review", async t => {
+  const path = mkdtempSync(join(tmpdir(), "gitcat-ignored-"));
+  t.after(() => rmSync(path, { recursive: true, force: true }));
+  execFileSync("git", ["clone", "-q", repo, path]);
+  const run = (...args) => execFileSync("git", args, { cwd: path, encoding: "utf8" }).trim();
+  run("switch", "-qc", "other");
+  run("config", "user.name", "QA");
+  run("config", "user.email", "qa@example.test");
+  writeFileSync(join(path, "ignored.txt"), "tracked");
+  run("add", "ignored.txt");
+  run("commit", "-qm", "add file");
+  run("switch", "-q", "main");
+  writeFileSync(join(path, ".git", "info", "exclude"), "ignored.txt\n");
+  writeFileSync(join(path, "ignored.txt"), "preserve");
+  const change = await service.prepareOperation(path, "checkout", { name: "other" });
+  assert.equal(change.requiresConfirmation, false);
+  const blocked = await service.executePlan(path, change);
+  assert.ok(blocked.error);
+  assert.equal(run("branch", "--show-current"), "main");
+  assert.equal(readFileSync(join(path, "ignored.txt"), "utf8"), "preserve");
+  run("branch", "--set-upstream-to=origin/main", "other");
+  assert.equal((await service.prepareOperation(path, "rename_branch", { name: "other", to: "new-name" })).requiresConfirmation, true);
+  writeFileSync(join(path, "draft.txt"), "local");
+  assert.equal((await service.prepareOperation(path, "checkout", { name: "other" })).requiresConfirmation, true);
+  assert.equal((await service.prepareOperation(path, "create_branch", { name: "new" })).requiresConfirmation, true);
 });
