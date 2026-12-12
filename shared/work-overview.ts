@@ -13,7 +13,7 @@ export const remoteFreshnessMs = 30 * 60_000;
 export type NextActionId =
   | "finish_pending" | "return_to_branch" | "save_changes" | "first_save" | "add_first_files"
   | "combine_diverged" | "get_latest" | "connect_remote" | "publish_branch" | "publish_saved"
-  | "integrate" | "publish_target" | "check_remote" | "all_set";
+  | "integrate" | "open_target" | "prepare_target" | "publish_target" | "check_remote" | "all_set";
 
 export type PublishState = "not_applicable" | "no_remote" | "no_upstream" | "in_sync" | "ahead" | "behind" | "diverged";
 
@@ -148,6 +148,15 @@ export function workOverview(snapshot: RepoSnapshot, context: WorkOverviewContex
   return { ...overview, next: nextAction(overview, snapshot) };
 }
 
+/** Integration checks out the destination in this folder. A remote-only or occupied branch cannot be used. */
+export function availableIntegrationTarget(snapshot: RepoSnapshot) {
+  if (snapshot.pending || snapshot.conflicts.length || snapshot.currentBranch === "HEAD") return undefined;
+  const target = snapshot.defaultBranch;
+  if (!target || target === snapshot.currentBranch) return undefined;
+  const branch = snapshot.branches.find(item => item.name === target);
+  return branch && branch.presence !== "remote" && !branch.checkedOutIn ? target : undefined;
+}
+
 /**
  * One next step, the first that applies in order of what could otherwise cost work: a half-finished
  * operation, then a checkout that is not on a branch, then unsaved edits, then the remote. Each one
@@ -167,12 +176,19 @@ function nextAction(overview: Omit<WorkOverview, "next">, snapshot: RepoSnapshot
   if (published.state === "behind") return { action: "get_latest", git: "git pull --ff-only", upstream: published.upstream };
   if (published.state === "no_upstream") return { action: "publish_branch", git: `git push --set-upstream ${published.remote ?? "<remote>"} ${name}`, remote: published.remote };
   if (published.state === "ahead") return { action: "publish_saved", git: "git push", remote: published.remote, upstream: published.upstream };
-  if (integration.state === "not_integrated" && integration.target && snapshot.branches.some((item) => item.name === integration.target)) {
+  const destination = snapshot.branches.find(item => item.name === integration.target);
+  if (destination && (integration.state === "not_integrated" || integration.targetUnpublished)) {
+    if (destination.checkedOutIn) return { action: "open_target", target: destination.name, git: "git worktree list" };
+    if (destination.presence === "remote" && destination.remoteRef) {
+      return { action: "prepare_target", target: destination.name, git: "git branch -r" };
+    }
+  }
+  if (integration.state === "not_integrated" && integration.target && availableIntegrationTarget(snapshot) === integration.target) {
     return { action: "integrate", git: `git switch ${integration.target} && git merge ${name}`, target: integration.target };
   }
   // Integrating needs no remote, so a repository kept only on this computer still gets that step first.
   if (published.state === "no_remote") return { action: "connect_remote", git: "git remote add origin <url>" };
-  if (integration.state === "integrated" && integration.targetUnpublished) {
+  if (integration.state === "integrated" && integration.targetUnpublished && availableIntegrationTarget(snapshot)) {
     return { action: "publish_target", git: `git switch ${integration.target} && git push`, target: integration.target };
   }
   if (overview.freshness.state === "unknown" || overview.freshness.state === "stale") return { action: "check_remote", git: "git fetch" };
@@ -196,6 +212,8 @@ export function describeNextStep(snapshot: RepoSnapshot, locale: Locale, context
     case "get_latest": return say(`Hay cambios por traer de ${next.upstream}. Actualiza ${branch} para recibirlos.`, `There are changes from ${next.upstream}. Update ${branch} to receive them.`);
     case "publish_branch": return say(`Si quieres compartir ${branch}, elige dónde publicarla. Aún no tiene un destino asociado.`, `To share ${branch}, choose where to publish it. It has no tracking branch yet.`);
     case "publish_saved": return say(`Tienes versiones guardadas en ${branch} que no aparecen en la última consulta de ${next.upstream}. Puedes revisar qué publicar.`, `You have saves on ${branch} missing from the last check of ${next.upstream}. You can review what to publish.`);
+    case "open_target": return say(`${next.target} está abierta en otra carpeta. Ábrela para continuar allí.`, `${next.target} is open in another folder. Open it to continue there.`);
+    case "prepare_target": return say(`${next.target} solo está en el remoto. Revisa cómo traerla a este equipo antes de integrar.`, `${next.target} exists only on the remote. Review how to bring it to this computer before integrating.`);
     case "integrate": return say(`Si terminaste en ${branch}, revisa qué cambios integrar en ${next.target}.`, `If you’re done on ${branch}, review which changes to integrate into ${next.target}.`);
     case "connect_remote": return say("Todo está guardado en este equipo. Si quieres compartirlo, conecta un repositorio remoto.", "Everything is saved on this computer. Connect a remote repository if you want to share it.");
     case "publish_target": return say(`Cambia a ${next.target} para revisar lo que queda por publicar.`, `Switch to ${next.target} to review what remains to publish.`);

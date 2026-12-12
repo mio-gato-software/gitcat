@@ -8,7 +8,7 @@ import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-const { workOverview, remoteFreshnessMs, describeNextStep } = await import(pathToFileURL(join(root, "dist-electron/shared/work-overview.js")));
+const { workOverview, remoteFreshnessMs, describeNextStep, availableIntegrationTarget } = await import(pathToFileURL(join(root, "dist-electron/shared/work-overview.js")));
 registerHooks({ resolve(specifier, context, next) { return specifier === "electron" ? { url: new URL("./helpers/electron-stub.mjs", import.meta.url).href, shortCircuit: true } : next(specifier, context); } });
 const { getSnapshot } = await import(pathToFileURL(join(root, "dist-electron/electron/git-service.js")));
 
@@ -170,4 +170,14 @@ test("offline guidance follows the project and does not tell someone to publish 
   assert.match(describeNextStep({ ...edited, conflicts: [{ path: "draft" }] }, "en"), /conflict guide/);
   assert.match(describeNextStep(snapshot(), "en", fresh), /up to date/);
   assert.match(describeNextStep(snapshot(), "en"), /Check the remote/);
+});
+
+test("a remote-only or occupied destination cannot be offered for local integration", () => {
+  for (const state of [{ presence: "remote", remoteRef: "origin/main" }, { checkedOutIn: "/elsewhere" }]) {
+    const repo = snapshot({ branches: [branch("main", state), branch("feature/menu", { isCurrent: true, upstream: "origin/feature/menu" })], integration: { target: "main", notIntegrated: 2 } });
+    assert.equal(availableIntegrationTarget(repo), undefined);
+    assert.equal(workOverview(repo, fresh).next.action, state.checkedOutIn ? "open_target" : "prepare_target");
+    assert.match(describeNextStep(repo, "es", fresh), state.checkedOutIn ? /otra carpeta/ : /solo está en el remoto/);
+  }
+  assert.equal(availableIntegrationTarget(snapshot()), "main");
 });

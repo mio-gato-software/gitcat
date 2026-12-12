@@ -512,6 +512,8 @@ function nextLabel(next: ReturnType<typeof workOverview>["next"], after: RepoSna
     case "connect_remote": return say("Connect a remote when you want to publish.", "Conecta un remoto cuando quieras publicar.");
     case "publish_branch": return say(`Publish ${branch} to ${remote}.`, `Publica ${branch} en ${remote}.`);
     case "publish_saved": return say(`Publish your saved commits to ${remote}.`, `Publica tus commits guardados en ${remote}.`);
+    case "open_target": return say(`Open the folder for ${next.target}.`, `Abre la carpeta de ${next.target}.`);
+    case "prepare_target": return say(`Review how to get ${next.target} on this computer.`, `Revisa cómo traer ${next.target} a este equipo.`);
     case "integrate": return say(`Integrate ${branch} into ${next.target}.`, `Integra ${branch} en ${next.target}.`);
     case "publish_target": return say(`Publish ${next.target}.`, `Publica ${next.target}.`);
     case "check_remote": return say("Check the remote for new work.", "Revisa el remoto por si hay trabajo nuevo.");

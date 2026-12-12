@@ -32,7 +32,7 @@ import { buildCommitGraph, familyColour, maxLanes } from "../shared/commit-graph
 import { graphWorktrees, withWorktreeWork, worktreeWipHash } from "../shared/worktree-graph";
 import { pullRequestReference } from "../shared/repository-activity";
 import { syncDestinations } from "../shared/remote-sync";
-import { describeNextStep, workOverview, type NextActionId } from "../shared/work-overview";
+import { availableIntegrationTarget, describeNextStep, workOverview, type NextActionId } from "../shared/work-overview";
 import { completionSummary, planSummary, type CompletionSummary } from "../shared/plan-summary";
 import { refChips } from "../shared/ref-chips";
 import { canDiscardFileChange, isPartlyStaged, isUntracked } from "../shared/selected-changes";
@@ -214,7 +214,9 @@ function writeGraphColumns(widths: GraphColumnWidths) {
 /** Keeps both side panes inside their own range and never lets them squeeze the graph below its floor. */
 function clampPanes({ sidebar, inspector }: PaneWidths, total: number): PaneWidths {
   const room = total > 0 ? total - paneRange.centre : Number.POSITIVE_INFINITY;
-  const nextSidebar = clamp(sidebar, paneRange.sidebar[0], Math.min(paneRange.sidebar[1], room - paneRange.inspector[0]));
+  // If saved widths overflow a smaller window, leave room for a readable history and save form.
+  const inspectorFloor = clamp(inspector, paneRange.inspector[0], defaultPanes.inspector);
+  const nextSidebar = clamp(sidebar, paneRange.sidebar[0], Math.min(paneRange.sidebar[1], room - inspectorFloor));
   const nextInspector = clamp(inspector, paneRange.inspector[0], Math.min(paneRange.inspector[1], room - nextSidebar));
   return { sidebar: Math.round(nextSidebar), inspector: Math.round(nextInspector) };
 }
@@ -1040,8 +1042,8 @@ export default function App() {
       }
       const unattended = plan.allowed && (!plan.requiresConfirmation || confirmedSave);
       updateTurn(path, turnId, (turn) => ({ ...turn, plan: confirmedSave ? { ...plan, requiresConfirmation: false } : plan, status: plan.allowed ? "ready" : "completed" }));
-      addActivity({
-        label: unattended ? t("actionInProgress") : plan.allowed ? t("planPrepared") : plan.kind === "question" ? t("assistantQuestion") : t("requestRejected"),
+      if (!plan.allowed) addActivity({
+        label: plan.kind === "question" ? t("assistantQuestion") : t("requestRejected"),
         detail: plan.summary,
         tone: plan.kind === "refusal" ? "warning" : "neutral"
       });
@@ -1652,8 +1654,15 @@ export default function App() {
     }
 
     if (target.work) {
-      const canIntegrate = Boolean(base && base !== current);
-      entries.push({ key: "save", icon: GitCommitHorizontal, label: t("saveChanges"), onSelect: () => beginDelivery(false) });
+      if (snapshot.pending || snapshot.conflicts.length) {
+        return [{ key: "resolve", icon: GitMerge, label: t("next_finish_pending_button"), onSelect: () => void openGuide() }];
+      }
+      if (current === "HEAD") {
+        return [{ key: "branch", icon: GitBranchPlus, label: t("next_return_to_branch_button"),
+          onSelect: () => setInputDialog({ operation: "create_branch", title: t("newBranch"), label: t("branchName"), value: "" }) }];
+      }
+      const canIntegrate = availableIntegrationTarget(snapshot);
+      entries.push({ key: "save", icon: GitCommitHorizontal, label: t("next_save_changes_button"), onSelect: () => beginDelivery(false) });
       if (canIntegrate) entries.push({ key: "save-integrate", icon: GitMerge, label: t("saveAndIntegrate", { target: base! }), onSelect: () => beginDelivery(true) });
       entries.push({ key: "explain-work", icon: MessageSquareText, label: t("explainWork"), onSelect: () => ask(t("explainWorkQuestion", { branch: current })), disabled: !config.configured, hint: assistantHint });
       return entries;
@@ -1792,7 +1801,18 @@ export default function App() {
           </div>
           <button className="icon-button tab-add" onClick={() => setSetup({ kind: "choose" })} aria-label={t("addProjectTitle")} title={t("addProjectTitle")}><Plus size={16} /></button>
         </div>
-        <div className="top-actions">{snapshot && <button className="worktrees-button" onClick={() => setWorktreesPath(snapshot.path)} aria-label={t("worktreesOpen")} title={t("worktreesOpen")}><TreePine size={17} /><span>{snapshot.worktrees?.length ?? 1}</span></button>}<button className="icon-button" disabled={practiceBusy} onClick={()=>void startPractice()} aria-label={locale==='es'?'Crear proyecto de práctica desechable':'Create a disposable practice project'} title={locale==='es'?'Crear proyecto de práctica desechable':'Create a disposable practice project'}><Lightbulb size={17} /></button>{snapshot && <button className="icon-button" onClick={()=>setShareReview({path:snapshot.path,head:selection})} aria-label={locale==='es'?'Compartir para revisión':'Share for review'} title={locale==='es'?'Compartir para revisión':'Share for review'}><Send size={17} /></button>}{snapshot && <button className="icon-button" onClick={() => setSwitchWork({ path: snapshot.path, target: "" })} aria-label={t("switchWorkLibrary")} title={t("switchWorkLibrary")}><Archive size={17} /></button>}{snapshot && <button className="icon-button" onClick={() => setHistoryPath(snapshot.path)} data-action="activity" aria-label={locale === "es" ? "Actividad y recuperación" : "Activity and recovery"}><Clock3 size={17} /></button>}<button className="icon-button" onClick={openSettings} aria-label={t("settings")}><Settings2 size={17} /></button></div>
+        <div className="top-actions">
+          {snapshot && <>
+            <ProjectTools key={snapshot.path} items={[
+              { key: "share-review", label: t("shareReviewTitle"), icon: Send, onSelect: () => setShareReview({ path: snapshot.path, head: selection }) },
+              { key: "saved-work", label: t("switchWorkLibrary"), icon: Archive, onSelect: () => setSwitchWork({ path: snapshot.path, target: "" }) },
+              { key: "worktrees", label: t("workingFolders", { count: snapshot.worktrees?.length ?? 1 }), icon: TreePine, onSelect: () => setWorktreesPath(snapshot.path) },
+              { key: "practice", label: t("practiceWelcomeAction"), icon: Lightbulb, disabled: practiceBusy, onSelect: () => void startPractice() }
+            ]} />
+            <button className="top-action" onClick={() => setHistoryPath(snapshot.path)} data-action="activity" title={t("activityTitle")} aria-label={t("activityTitle")}><Clock3 size={15} />{t("activityShort")}</button>
+          </>}
+          <button className="icon-button" onClick={openSettings} aria-label={t("settings")} title={t("settings")}><Settings2 size={17} /></button>
+        </div>
       </header>
       <NotificationCenter items={activity} onDismiss={dismissActivity} onClear={dismissAllActivity} t={t} />
 
@@ -1832,6 +1852,7 @@ export default function App() {
           busy={planning || delivery.generating}
           handlers={{
             onGuide: () => void openGuide(),
+            onActivate: activateBranch,
             onNewBranch: () => setInputDialog({ operation: "create_branch", title: t("newBranch"), label: t("branchName"), value: "" }),
             onSave: () => beginDelivery(false),
             onIntegrate: () => beginDelivery(true),
@@ -1904,13 +1925,22 @@ export default function App() {
                 : activeFocus
                   ? <CommitInspector key={activeFocus.commit.hash} commit={activeFocus.commit} snapshot={snapshot} known={graphCommits} onFocus={(commit) => focusOn({ kind: "commit", commit }, true)} onOpen={(file) => setModalCommit({ commit: activeFocus.commit, file })} />
                   : <div className="graph-empty"><GitCommitHorizontal size={26} /><strong>{t("noCommitSelected")}</strong><span>{t("noCommitSelectedHint")}</span></div>}
-            </div> : <div className="assistant-body">{config.configured ? <p className="assistant-copy">{t("assistantConfiguredCopy")}</p> : <AssistantSetupCard onConnect={openSettings} />}{(!config.configured || !conversation.length) && <div className="suggestion-list">
+            </div> : <div className="assistant-body">
+              {!config.configured && <AssistantSetupCard onConnect={openSettings} />}
+              {(!config.configured || !conversation.length) && <div className="suggestion-list">
               <button data-action="next-step" disabled={planning} onClick={() => void showNextStep()}><Sparkles size={15} /><span>{t("assistantNextStep")}</span></button>
-              {config.configured && suggestionsFor(snapshot, t).map((suggestion) => <button key={suggestion.key} onClick={() => "question" in suggestion ? askSuggestion(suggestion.question) : setInputDialog(suggestion.dialog)} disabled={planning} title={"question" in suggestion ? suggestion.question : suggestion.label}><suggestion.icon size={15} /><span>{suggestion.label}</span></button>)}</div>}<div className="conversation-toolbar"><span>{conversation.length ? counted(t, conversation.length, "message", "messages") : t("newConversation")}</span><button onClick={() => void openSharingReview()} disabled={!config.configured}><Eye size={12} /> {t("sharingOpen")}</button><button onClick={() => setConversations((items) => ({ ...items, [snapshot.path]: [] }))} disabled={!conversation.length || planning}><Trash2 size={12} /> {t("clearConversation")}</button></div><div className="conversation" aria-live="polite">{conversation.map((turn) => <ConversationEntry key={turn.id} turn={turn} snapshot={snapshot} busy={planning} configured={config.configured} onRecoveryAction={(action) => void runRecoveryAction(turn.id, turn, action)} onApply={(plan) => void applyPlan(turn.id, plan)} onShowCommit={(commit) => setModalCommit({ commit })} onAskAssistant={turn.recoveryFailure && config.configured && !turn.answer && !turn.plan ? () => void consultRecovery(snapshot.path, turn.id, turn.recoveryFailure!) : undefined} onDismiss={() => updateTurn(snapshot.path, turn.id, (item) => ({ ...item, status: "cancelled", outcome: t("planDiscarded") }))} />)}<div ref={conversationEnd} /></div></div>}
-            <div className="chat-compose"><textarea aria-label={t("assistantRequest")} disabled={!config.configured} value={request} onChange={(event) => setRequest(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void propose(request); } }} placeholder={config.configured ? t("assistantPlaceholder") : t("configureAssistantPlaceholder")} rows={2} /><button className="send-button" aria-label={t("prepareRequest")} onClick={() => void propose(request)} disabled={planning || !request.trim() || !config.configured}>{planning ? <LoaderCircle className="spin" size={16} /> : <Send size={16} />}</button></div>
+              {config.configured && suggestionsFor(snapshot, t).map((suggestion) => <button key={suggestion.key} onClick={() => "question" in suggestion ? askSuggestion(suggestion.question) : setInputDialog(suggestion.dialog)} disabled={planning} title={"question" in suggestion ? suggestion.question : suggestion.label}><suggestion.icon size={15} /><span>{suggestion.label}</span></button>)}
+              </div>}
+              {(config.configured || conversation.length > 0) && <div className="conversation-toolbar">
+                <span>{conversation.length ? counted(t, conversation.length, "message", "messages") : t("newConversation")}</span>
+                {config.configured && <button onClick={() => void openSharingReview()}><Eye size={12} /> {t("sharingOpen")}</button>}
+                {conversation.length > 0 && <button onClick={() => setConversations((items) => ({ ...items, [snapshot.path]: [] }))} disabled={planning}><Trash2 size={12} /> {t("clearConversation")}</button>}
+              </div>}
+              <div className="conversation" aria-live="polite">{conversation.map((turn) => <ConversationEntry key={turn.id} turn={turn} snapshot={snapshot} busy={planning} configured={config.configured} onRecoveryAction={(action) => void runRecoveryAction(turn.id, turn, action)} onApply={(plan) => void applyPlan(turn.id, plan)} onShowCommit={(commit) => setModalCommit({ commit })} onAskAssistant={turn.recoveryFailure && config.configured && !turn.answer && !turn.plan ? () => void consultRecovery(snapshot.path, turn.id, turn.recoveryFailure!) : undefined} onDismiss={() => updateTurn(snapshot.path, turn.id, (item) => ({ ...item, status: "cancelled", outcome: t("planDiscarded") }))} />)}<div ref={conversationEnd} /></div></div>}
+            {inspectorTab === "assistant" && config.configured && <div className="chat-compose"><textarea aria-label={t("assistantRequest")} value={request} onChange={(event) => setRequest(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void propose(request); } }} placeholder={t("assistantPlaceholder")} rows={2} /><button className="send-button" aria-label={t("prepareRequest")} onClick={() => void propose(request)} disabled={planning || !request.trim()}>{planning ? <LoaderCircle className="spin" size={16} /> : <Send size={16} />}</button></div>}
           </aside>
         </main>
-        <footer className="statusbar"><div className="status-left"><span className={`status-good ${snapshot.isDirty ? "has-changes" : ""}`}><CircleDot size={12} /> {snapshot.isDirty ? counted(t, snapshot.changes.length, "change", "changes") : t("noUncommittedChanges")}</span><span className="status-separator" /><span>{counted(t, branchCount.local, "localBranch", "localBranches")}{branchCount.remoteOnly ? `, ${branchCount.remoteOnly} ${t("remoteOnly")}` : ""}</span></div><div className="status-right"><span><Clock3 size={12} /> {t("lastRead", { date: formatDate(active.loadedAt, locale) })}</span><span className="remote-status" title={snapshot.remotes.length ? `${remoteTitle(snapshot, t)}\n${active.fetchedAt ? t("remoteCheckedAt", { date: formatDate(active.fetchedAt, locale) }) : t("remoteNotChecked")}` : remoteTitle(snapshot, t)}><Cloud size={12} /> {remoteLabel(snapshot, t)}</span><button className={`provider-status ${config.lastProblem ? "attention" : ""}`} onClick={openSettings} title={t("aiStatusTitle")}><Sparkles size={12} /> {config.configured ? t(config.lastProblem ? "statusAiAttention" : "statusAiConnected", { model: config.model }) : t("llmNotConfigured")}</button></div></footer>
+        <footer className="statusbar"><div className="status-left"><span>{counted(t, branchCount.local, "localBranch", "localBranches")}{branchCount.remoteOnly ? `, ${branchCount.remoteOnly} ${t("remoteOnly")}` : ""}</span></div><div className="status-right"><span><Clock3 size={12} /> {t("lastRead", { date: formatDate(active.loadedAt, locale) })}</span><span className="remote-status" title={snapshot.remotes.length ? `${remoteTitle(snapshot, t)}\n${active.fetchedAt ? t("remoteCheckedAt", { date: formatDate(active.fetchedAt, locale) }) : t("remoteNotChecked")}` : remoteTitle(snapshot, t)}><Cloud size={12} /> {remoteLabel(snapshot, t)}</span><button className={`provider-status ${config.lastProblem ? "attention" : ""}`} onClick={openSettings} title={t("aiStatusTitle")}><Sparkles size={12} /> {config.configured ? t(config.lastProblem ? "statusAiAttention" : "statusAiConnected", { model: config.model }) : t("llmNotConfigured")}</button></div></footer>
       </>}
       <OperationStatus path={snapshot?.path} t={t} />
       {shareReview && snapshot?.path===shareReview.path && <ShareReview snapshot={snapshot} head={shareReview.head} locale={locale} onClose={()=>setShareReview(undefined)} onUpdated={value=>updateSnapshot(value.path,value)} />}
@@ -2038,11 +2068,10 @@ function Welcome({ onPractice, practiceBusy, onOpen, onClone, onTrack, config, o
   // Without Git nothing below can work, so a missing or broken Git is said first, with how to get it.
   const gitMissing = readiness.report && !readiness.report.repoPath && readiness.report.git.status !== "ok";
   return <div className="welcome"><div className="welcome-glow" /><div className="welcome-card first-run">
-    <div className="welcome-intro"><div className="welcome-mark"><CatMark size={42} /></div><div className="eyebrow">{t("branchWorkspace")}</div><h1>{t("yourGitClearer")}</h1><p>{t("welcomeCopy")}</p></div>
+    <div className="welcome-intro"><div className="welcome-mark"><CatMark size={42} /></div><h1>{t("yourGitClearer")}</h1><p>{t("welcomeCopy")}</p></div>
     {gitMissing && <ReadinessChecklist readiness={readiness} items={["git"]} t={t} />}
     <div className="welcome-content"><div className="welcome-projects">
     <ProjectStartOptions onOpen={onOpen} onClone={onClone} onTrack={onTrack} />
-    <div className="welcome-direct"><strong>{t("welcomeDirectTitle")}</strong><div className="welcome-features"><span><GitCommitHorizontal size={14} /> {t("welcomeDirectSave")}</span><span><GitBranch size={14} /> {t("welcomeDirectBranches")}</span><span><ArrowUpFromLine size={14} /> {t("welcomeDirectSync")}</span><span><GitMerge size={14} /> {t("welcomeDirectConflicts")}</span></div></div>
     </div><div className="welcome-extras">
     <div className="practice-welcome"><strong>{t("practiceWelcomeTitle")}</strong><p>{t("practiceWelcomeCopy")}</p><button className="outline-button" disabled={practiceBusy} onClick={onPractice}><Lightbulb size={15} />{t("practiceWelcomeAction")}</button></div>
     <div className={`welcome-ai ${config.configured ? "connected" : ""}`}><Sparkles size={15} /><div><strong>{config.configured ? t("welcomeAiConnected", { model: config.model }) : t("welcomeAiTitle")}</strong><span>{t("welcomeAiCopy")}</span></div>{!config.configured && <button className="outline-button small" onClick={onConnect}>{t("connectAssistant")}</button>}</div>
@@ -2592,7 +2621,7 @@ function BranchRow({ branch, label, variant, merged, selected, defaultBranch, co
       {protectedByPrefix && <span className="branch-protected" role="img" aria-label={t("protectedBadge")} title={t("protectedTitle")}><ShieldCheck size={12} /></span>}
       {stale > 0 && <span className="branch-stale" role="img" aria-label={t("staleBadge", { days: stale })} title={t("staleTitle", { days: stale })}><Clock3 size={12} /></span>}
       <PresenceBadge branch={branch} />
-      {branch.isCurrent && <span className="current-pill">{t("current")}</span>}
+      {branch.isCurrent && <Check size={13} className="current-indicator" aria-label={t("current")} />}
       {isDefault && <span className="current-pill">{t("primary")}</span>}
       {(branch.ahead > 0 || branch.behind > 0) && <span className="ahead-behind">{branch.ahead > 0 ? `↑${branch.ahead}` : ""}{branch.behind > 0 ? ` ↓${branch.behind}` : ""}</span>}
     </button>
@@ -3098,8 +3127,8 @@ function CommitRow({ commit, row, lanes, remotes, branches, worktrees, colour, b
     </div>
     <button className="commit-content" ref={register} aria-pressed={selected} aria-label={work ? t("inspectWork", { branch: work.branch ?? work.head.slice(0, 7) }) : t("inspectCommit", { hash: commit.shortHash, subject: commit.subject })}>
       {work ? <>
-        <span className="wip-tag">// WIP</span>
-        <span className="commit-subject">{workSummary(work.changes ?? [], t).map(item => item.label).join(" · ")}{!work.isCurrent && ` · ${work.branch ?? work.head.slice(0, 7)}`}</span>
+        <span className="wip-tag">{t("unsavedShort")}</span>
+        <span className="commit-subject">{!work.isCurrent && `${work.branch ?? work.head.slice(0, 7)} · `}{workSummary(work.changes ?? [], t).map(item => item.label).join(" · ")}</span>
       </> : <>
         {pr && <span className="pr-badge" title={t("prReferenceNote")}>PR #{pr}</span>}
         {merge && <GitMerge size={12} className="merge-marker" />}
@@ -3140,6 +3169,19 @@ function changeStatus(code: string, t: Translate) {
  * The repository bar: where you are, the everyday Git verbs, and the next step for this branch. The
  * verbs still go through a plan, so a click here explains itself before anything changes.
  */
+function ProjectTools({ items }: { items: MenuEntry[] }) {
+  const { t } = useI18n();
+  const [menu, setMenu] = useState<{ x: number; y: number }>();
+  return <>
+    <button className="top-action" data-action="tools" aria-haspopup="menu" aria-expanded={Boolean(menu)}
+      onClick={(event) => {
+        const box = event.currentTarget.getBoundingClientRect();
+        setMenu(menu ? undefined : { x: box.left, y: box.bottom + 5 });
+      }}>{t("projectTools")}<ChevronDown size={14} /></button>
+    {menu && <ContextMenu {...menu} label={t("projectTools")} items={items} onClose={() => setMenu(undefined)} />}
+  </>;
+}
+
 function RepoToolbar({ snapshot, busy, refreshing, fetching, refreshDisabled, onRefresh, onFetch, onPull, onPush, onStash, onBranch, action, moreActions, next }: {
   snapshot: RepoSnapshot; busy: boolean; refreshing: boolean; fetching: boolean; refreshDisabled: boolean;
   onRefresh: () => void; onFetch: () => void; onPull: () => void; onPush: () => void; onStash: () => void; onBranch: () => void;
@@ -3178,8 +3220,6 @@ function RepoToolbar({ snapshot, busy, refreshing, fetching, refreshDisabled, on
   ];
   return <div className="repo-toolbar">
     <div className="toolbar-context">
-      <div className="toolbar-field"><span className="toolbar-caption">{t("toolbarRepository")}</span><strong title={snapshot.path}>{snapshot.name}</strong></div>
-      <ChevronRight size={14} className="toolbar-separator" aria-hidden="true" />
       <div className="toolbar-field branch"><span className="toolbar-caption">{t("toolbarBranch")}</span><strong title={snapshot.currentBranch}><GitBranch size={13} /><span>{snapshot.currentBranch}</span></strong></div>
       {source?.upstream && (source.ahead > 0 || source.behind > 0) && <span className="toolbar-sync" title={t("syncTitle", { ahead: source.ahead, behind: source.behind, upstream: source.upstream })}>
         {source.behind > 0 && <span><ArrowDownToLine size={11} />{source.behind}</span>}
@@ -3204,6 +3244,7 @@ function RepoToolbar({ snapshot, busy, refreshing, fetching, refreshDisabled, on
 }
 
 type OverviewHandlers = {
+  onActivate: (name: string) => void;
   onGuide: () => void; onNewBranch: () => void; onSave: () => void; onIntegrate: () => void;
   onPull: () => void; onConnectRemote: () => void;
   onPrepare: (operation: Operation, args?: Record<string, string>) => void;
@@ -3303,15 +3344,14 @@ function WorkOverviewStrip({ snapshot, fetchedAt, busy, handlers, toolbar }: {
     case "connect_remote": action = button(t(key("_button")), handlers.onConnectRemote); break;
     case "publish_branch": action = button(t("next_publish_button"), () => handlers.onPrepare("push", next.remote ? { setUpstream: next.remote } : {})); break;
     case "publish_saved": action = button(t("next_publish_count_button", values), () => handlers.onPrepare("push")); break;
+    case "open_target": case "prepare_target": action = button(t(key("_button"), values), () => handlers.onActivate(next.target!)); break;
     case "integrate": action = button(t(key("_button")), handlers.onIntegrate); break;
     case "publish_target": action = button(t(key("_button"), values), () => handlers.onPrepare("checkout", { name: next.target! })); break;
   }
   const detail = t(key("_detail"), values);
   const title = t(`next_${next.action}` as MessageKey, values);
   const source = snapshot.branches.find((branch) => branch.isCurrent);
-  const canIntegrate = Boolean(source && target && target !== snapshot.currentBranch
-    && (snapshot.isDirty || integration.state === "not_integrated")
-    && !overview.pending && !overview.conflicts && !overview.detached);
+  const canIntegrate = source && availableIntegrationTarget(snapshot) && (snapshot.isDirty || integration.state === "not_integrated");
   if (canIntegrate && next.action !== "integrate") moreActions.push({
     key: "integrate", icon: GitMerge,
     label: t(snapshot.isDirty ? "saveAndIntegrate" : "integrateInto", { target: target! }),
@@ -3331,7 +3371,7 @@ function WorkOverviewStrip({ snapshot, fetchedAt, busy, handlers, toolbar }: {
     <section className={`work-overview ${collapsed ? "collapsed" : ""}`} aria-label={t("overviewLabel")} data-next={next.action}>
       <div className="overview-summary">
         <ul className="overview-statuses">
-          {summary.map((item) => <li key={item.key} className={`overview-status tone-${item.tone}`}><item.icon size={13} aria-hidden="true" /><span>{item.value}</span></li>)}
+          {summary.filter(item => item.key !== "integrated" || integration.state === "integrated" || integration.state === "not_integrated").map((item) => <li key={item.key} className={`overview-status tone-${item.tone}`}><item.icon size={13} aria-hidden="true" /><span>{item.value}</span></li>)}
         </ul>
         <button className="overview-toggle" onClick={toggle} aria-expanded={!collapsed} aria-controls={detailsId}>
           {t("overviewDetails")}<ChevronDown size={13} className={collapsed ? "" : "open"} />
@@ -3503,9 +3543,13 @@ function ChangesView({ readiness, snapshot, delivery, busy, configured, onIgnore
       : ".delivery-stale button";
     viewRef.current?.querySelector<HTMLElement>(selector)?.focus();
   }, [attention?.sequence, snapshot.path]);
+  const saveShortcut = window.gitcat.platform === "darwin" ? "⌘ Enter" : "Ctrl + Enter";
   const hasChanges = snapshot.changes.length > 0;
-  const canMerge = snapshot.defaultBranch && snapshot.defaultBranch !== snapshot.currentBranch;
+  const canMerge = availableIntegrationTarget(snapshot);
+  const pending = Boolean(snapshot.pending || snapshot.conflicts.length);
+  const canSave = !pending && snapshot.currentBranch !== "HEAD";
   const leftOut = snapshot.changes.length - selected.length;
+  const save = () => delivery.prepareCommit(Boolean(canMerge && merge));
   const partly = selected.filter(isPartlyStaged).length;
   // Before the first save, or whenever Git or the author is missing, the checklist says so up front;
   // otherwise one line under the form says who the save will be signed as.
@@ -3513,30 +3557,38 @@ function ChangesView({ readiness, snapshot, delivery, busy, configured, onIgnore
   const needsSetup = Boolean(report && (report.git.status !== "ok" || report.author.status !== "ok"));
   const author = report?.author.status === "ok" ? report.author : undefined;
   return <div className="changes-view" ref={viewRef}>
-    <div className="detail-head"><span className="detail-kind"><PencilLine size={13} />{t("uncommittedHeading")}</span><span className="detail-branch" title={snapshot.currentBranch}><GitBranch size={12} />{snapshot.currentBranch}</span></div>
-    {(needsSetup || (!snapshot.head && report)) && <ReadinessChecklist readiness={readiness} items={["git", "author"]} t={t} compact title={t("readinessSaveTitle")} />}
+    <div className="detail-head"><span className="detail-kind"><PencilLine size={13} />{t("uncommittedHeading")}</span><span className="detail-branch" title={snapshot.currentBranch}><GitBranch size={12} /><span>{snapshot.currentBranch}</span></span></div>
+    {!canSave && <p className="file-inclusion-note" role="status">{t(pending ? "pendingBeforeSave" : "next_return_to_branch_detail")}</p>}
+    {canSave && (needsSetup || (!snapshot.head && report)) && <ReadinessChecklist readiness={readiness} items={["git", "author"]} t={t} compact title={t("readinessSaveTitle")} />}
     {hasChanges ? <>
       {!snapshot.head && <p className="file-inclusion-note first-save-note" role="note">{t("firstSaveNote")}</p>}
-      <ChangeSummary files={selected} />
-      <FileList files={snapshot.changes} onOpen={({ path }) => setPreview({ path })} selection={{ excluded, disabled: busy || generating, onToggle: delivery.toggleIncluded, onToggleAll: delivery.setAllIncluded, onIgnore }} />
-      {partly > 0 && <p className="file-inclusion-note partly-staged">{t("partlyStagedNote", { count: partly })}</p>}
+      <ChangeSummary files={canSave ? selected : snapshot.changes} />
+      <FileList files={snapshot.changes} onOpen={({ path }) => setPreview({ path })} selection={canSave ? { excluded, disabled: busy || generating, onToggle: delivery.toggleIncluded, onToggleAll: delivery.setAllIncluded, onIgnore } : undefined} />
+      {canSave && partly > 0 && <p className="file-inclusion-note partly-staged">{t("partlyStagedNote", { count: partly })}</p>}
       <section className="save-preview">
-        <button className="ghost-button small" onClick={() => setPreview(preview === "selected" ? undefined : "selected")} disabled={!selected.length} aria-expanded={preview === "selected" && selected.length > 0}>
+        {canSave && <button className="ghost-button small" onClick={() => setPreview(preview === "selected" ? undefined : "selected")} disabled={!selected.length} aria-expanded={preview === "selected" && selected.length > 0}>
           <FileDiff size={14} /> {t("showSelectedDiff")}
-        </button>
-        {(file || (preview === "selected" && selected.length > 0)) && <div className="selection-preview">
+        </button>}
+        {(file || (canSave && preview === "selected" && selected.length > 0)) && <div className="selection-preview">
           <div className="diff-toolbar"><strong>{file?.path ?? t("selectedDiffTitle")}</strong><button className="icon-button" onClick={() => setPreview(undefined)} aria-label={t("closeDiffs")}><X size={14} /></button></div>
           <SaveDiff repoPath={snapshot.path} files={file ? [file] : selected} individual={Boolean(file)} />
           {file && snapshot.head && !snapshot.pending && !snapshot.conflicts.length && canDiscardFileChange(file) &&
             <button className="outline-button small discard-file" disabled={busy || generating} onClick={() => onDiscard(file)}>{t("discardFileChanges")}…</button>}
         </div>}
       </section>
-      <div className="commit-form">
-        <div className="commit-form-heading"><h3>{t("saveDescription")}</h3><button className="outline-button small" onClick={() => void delivery.generateDescription()} disabled={!configured || generating || busy || !selected.length}>{generating ? <LoaderCircle className="spin" size={14} /> : <Sparkles size={14} />}{t(generating ? "generatingSaveDescription" : "generateDescription")}</button></div>
-        <label htmlFor="commit-description" className="visually-hidden">{t("commitMessage")}</label><textarea id="commit-description" value={message} onChange={(event) => delivery.setMessage(event.target.value)} maxLength={120} rows={3} placeholder={t("commitPlaceholder")} aria-describedby={attention?.target === "description" && !message.trim() ? "save-description-required" : undefined} disabled={generating || busy} />
+      {canSave && <div className="commit-form">
+        <div className="commit-form-heading"><h3>{t("saveDescription")}</h3>{configured && <button className="outline-button small" onClick={() => void delivery.generateDescription()} disabled={generating || busy || !selected.length}>{generating ? <LoaderCircle className="spin" size={14} /> : <Sparkles size={14} />}{t(generating ? "generatingSaveDescription" : "generateDescription")}</button>}</div>
+        <label htmlFor="commit-description" className="visually-hidden">{t("commitMessage")}</label><textarea id="commit-description" value={message} onChange={(event) => delivery.setMessage(event.target.value)} maxLength={120} rows={2}
+          onKeyDown={(event) => {
+            const shortcut = window.gitcat.platform === "darwin" ? event.metaKey : event.ctrlKey;
+            if (shortcut && event.key === "Enter" && !event.shiftKey && !event.altKey && !event.nativeEvent.isComposing) {
+              event.preventDefault();
+              if (!event.repeat && !busy && !generating) save();
+            }
+          }} placeholder={t("commitPlaceholder")} aria-describedby={attention?.target === "description" && !message.trim() ? "save-description-required" : undefined} disabled={generating || busy} />
         {attention?.target === "description" && !message.trim() && <p id="save-description-required" className="file-inclusion-note save-description-required" role="status">{t(configured ? "saveDescriptionOrGenerate" : "saveDescriptionRequired")}</p>}
-        <div className="commit-form-meta"><span>{t(configured ? "editableDescription" : "manualSaveDescription")}</span><span>{message.length}/120</span></div>
-        {author && !needsSetup && <p className="commit-author-note"><UserRound size={11} />{t("readinessCommitAuthor", { identity: identityText({ name: author.name?.value, email: author.email?.value }), origin: authorOrigin(author, t) })}</p>}
+        <div className="commit-form-meta"><span>{t("localSaveHint")}</span><span>{message.length}/120</span></div>
+        {author && !needsSetup && <p className="commit-author-note" title={t("readinessCommitAuthor", { identity: identityText({ name: author.name?.value, email: author.email?.value }), origin: authorOrigin(author, t) })}><UserRound size={12} />{identityText({ name: author.name?.value, email: author.email?.value })}</p>}
         {suggestionOutdated && <p role="status" className="file-inclusion-note">{t("saveSuggestionOutdated")}</p>}
         {withheld.length > 0 && <p className="file-inclusion-note withheld-note">{t("descriptionWithheld", { files: withheldText(withheld, t) })}</p>}
         {canMerge && <label className="delivery-option"><input type="checkbox" checked={merge} disabled={busy} onChange={(event) => delivery.setMerge(event.target.checked)} /><span>{t("integrateAfterSave", { target: snapshot.defaultBranch! })}</span></label>}
@@ -3544,14 +3596,14 @@ function ChangesView({ readiness, snapshot, delivery, busy, configured, onIgnore
         {stale && <div className="delivery-stale" role="alert">{t("filesChangedReview")} <button className="outline-button small" onClick={() => delivery.beginDelivery(merge, true)}>{t("reviewUpdatedFiles")}</button></div>}
         {!selected.length && <p className="file-inclusion-note selection-empty" role="status">{t("tickFilesToSave")}</p>}
         <div className="commit-form-actions">
-          <button className="primary-button" onClick={() => delivery.prepareCommit()} disabled={generating || busy}><Check size={14} />{
+          <button className="primary-button" onClick={save} disabled={generating || busy}><Check size={14} />{
             merge && canMerge ? t("reviewSaveAndMerge")
               : selected.length ? t("saveSelectedFiles", { files: counted(t, selected.length, "file", "files") }) : t("saveChanges")
-          }</button>
+          }<kbd>{saveShortcut}</kbd></button>
         </div>
-        <p className="file-inclusion-note">{t("selectedFilesNote")}</p>
-      </div>
-    </> : snapshot.head ? <div className="graph-empty"><Check size={26} /><strong>{t("noUncommittedChanges")}</strong><span>{t("savedNextStep")}</span></div>
+        <details className="file-inclusion-note selection-help"><summary>{t("selectionHelp")}</summary>{t("selectedFilesNote")}</details>
+      </div>}
+    </> : !canSave ? null : snapshot.head ? <div className="graph-empty"><Check size={26} /><strong>{t("noUncommittedChanges")}</strong><span>{t("savedNextStep")}</span></div>
       : <div className="graph-empty first-save"><FolderPlus size={26} /><strong>{t("firstSaveTitle")}</strong><span>{t("firstSaveEmpty")}</span></div>}
   </div>;
 }
@@ -3755,17 +3807,19 @@ function PlanGoal({ plan, snapshot }: { plan: ActionPlan; snapshot?: RepoSnapsho
   const { t, locale } = useI18n();
   const summary = planSummary(plan, snapshot, locale);
   const list = (lines: string[]) => <ul>{lines.map((line) => <li key={line}>{line}</li>)}</ul>;
+  // The selected delivery already names each step and explains the result and conflict handling.
+  const delivery = Boolean(plan.selection?.target);
   return <div className="plan-goal">
     <dl className="plan-facts">
       <div><dt>{t("planGoalProject")}</dt><dd>{summary.project}</dd></div>
       {summary.from && summary.to && <div><dt>{t("planGoalBranches")}</dt><dd>{summary.from} → {summary.to}</dd></div>}
       {summary.files && summary.files.paths.length > 0 && <div><dt>{t(summary.files.selected ? "planGoalSelectedFiles" : "planGoalFiles")}</dt><dd>{fileList(summary.files.paths, t)}{summary.files.selected && summary.files.left > 0 && <small>{t("planGoalFilesLeft", { count: summary.files.left })}</small>}</dd></div>}
     </dl>
-    {summary.local.length > 0 && <section className="plan-place" data-place="local"><strong><Laptop size={11} /> {t("planOnThisComputer")}</strong>{list(summary.local)}</section>}
+    {!delivery && summary.local.length > 0 && <section className="plan-place" data-place="local"><strong><Laptop size={11} /> {t("planOnThisComputer")}</strong>{list(summary.local)}</section>}
     {summary.remote.effects.length > 0 && <section className="plan-place" data-place="remote"><strong><Cloud size={11} /> {summary.remote.name ? t("planOnRemote", { remote: summary.remote.name }) : t("planOnRemoteUnnamed")}</strong>{list(summary.remote.effects)}</section>}
-    {summary.finalState.length > 0 && <section className="plan-place" data-place="final"><strong><Check size={11} /> {t("planFinalState")}</strong>{list(summary.finalState)}</section>}
+    {!delivery && summary.finalState.length > 0 && <section className="plan-place" data-place="final"><strong><Check size={11} /> {t("planFinalState")}</strong>{list(summary.finalState)}</section>}
     {summary.irreversible.length > 0 && <section className="plan-irreversible" role="note"><strong><AlertTriangle size={11} /> {t("planCannotUndo")}</strong>{list(summary.irreversible)}</section>}
-    {summary.partial.length > 0 && <section className="plan-partial" role="note"><strong>{t("planIfItStops")}</strong>{list(summary.partial)}</section>}
+    {!delivery && summary.partial.length > 0 && <section className="plan-partial" role="note"><strong>{t("planIfItStops")}</strong>{list(summary.partial)}</section>}
     {summary.stale && <p className="plan-stale" role="status"><RefreshCcw size={11} /> {t("planStaleNote")}</p>}
   </div>;
 }
@@ -3788,14 +3842,15 @@ function PlanCard({ plan, snapshot, onApply, onDismiss, busy, confirmLabel }: { 
     : plan.operation === "discard_file" ? t("discardFileChanges")
     : plan.steps.length === 1 && ["checkout", "create_branch", "rename_branch", "merge", "delete_branch", "pull", "stash_push"].includes(plan.operation)
       ? plan.steps[0].summary : t("confirmAction"));
-  return <div className={`plan-card ${plan.allowed ? "allowed" : asking ? "asking" : "rejected"}`}><div className="plan-header"><div className="plan-icon">{plan.allowed ? <Sparkles size={15} /> : asking ? <MessageCircle size={15} /> : <AlertTriangle size={15} />}</div><div><strong>{plan.summary}</strong><span>{plan.source === "llm" ? t("interpretedByProvider") : t("directAction")}</span></div><button className="mini-icon" onClick={onDismiss} aria-label={asking ? t("dismissQuestion") : t("dismissPlan")}><X size={14} /></button></div><p>{plan.rationale}</p>{plan.withheld && plan.withheld.length > 0 && <p className="withheld-note">{t("withheldNote", { files: withheldText(plan.withheld, t) })}</p>}
+  return <div className={`plan-card ${plan.allowed ? "allowed" : asking ? "asking" : "rejected"}`}><div className="plan-header"><div className="plan-icon">{plan.allowed ? <Sparkles size={15} /> : asking ? <MessageCircle size={15} /> : <AlertTriangle size={15} />}</div><div><strong>{plan.summary}</strong><span>{plan.source === "llm" ? t("interpretedByProvider") : t("directAction")}</span></div><button className="mini-icon" onClick={onDismiss} aria-label={asking ? t("dismissQuestion") : t("dismissPlan")}><X size={14} /></button></div>{!plan.selection?.target && <p>{plan.rationale}</p>}{plan.withheld && plan.withheld.length > 0 && <p className="withheld-note">{t("withheldNote", { files: withheldText(plan.withheld, t) })}</p>}
     {plan.allowed && <PlanGoal plan={plan} snapshot={snapshot} />}
+    {plan.allowed && plan.steps.length > 1 && <ol className="plan-steps">{plan.steps.map((step, index) => <li key={`${step.command}-${index}`}><span className="step-summary">{step.summary}</span></li>)}</ol>}
     {(plan.completedEarlier?.length || plan.effects?.length) ? <ul className="plan-effects">
       {plan.completedEarlier?.length ? <li>{t("recoveryEarlierSteps", { steps: plan.completedEarlier.join(", ") })}</li> : null}
       {plan.effects?.map((effect) => <li key={effect}>{effect}</li>)}
     </ul> : null}
     {push && !directPush && <PublishReadiness repoPath={plan.repoPath} remote={push.pushDestination?.remote ?? push.args.setUpstream} />}
-    {plan.allowed && plan.steps.length > 1 && <ol className="plan-steps">{plan.steps.map((step, index) => <li key={`${step.command}-${index}`}><span className="step-summary">{step.summary}</span></li>)}</ol>}
+    {plan.selection?.target && <p className="plan-partial" role="note">{t("deliveryPartial")}</p>}
     {(plan.allowed || plan.repositoryPlan) && <details className="technical-details plan-technical">
       <summary><TerminalSquare size={11} /> {t("technicalDetails")}</summary>
       {plan.allowed && <><span className="technical-label">{t("technicalCommands")}</span><ol className="technical-commands">{plan.steps.map((step, index) => <li key={`${step.command}-${index}`}><code>{step.command}</code></li>)}</ol></>}
@@ -3907,7 +3962,7 @@ function SettingsModal({ config, locale, onLocaleChange, onClose, onConfigChange
       <div className="settings-section-heading"><h3 id="ai-section-title">{t("aiSectionTitle")}</h3>
         <span className="ai-status" data-state={state} role="status">{state === "verifying" ? <LoaderCircle className="spin" size={12} /> : <span className="ai-status-dot" />}{t(`aiState_${state}` as MessageKey, { model: config.model })}</span></div>
       <p className="settings-intro">{t("aiSectionIntro")}</p>
-      <details className="ai-guide" open={!config.configured}>
+      <details className="ai-guide">
         <summary>{t("aiGuideSummary")}</summary>
         <ol className="ai-steps">
           <li><strong>{t("aiStepNeedsTitle")}</strong><span>{t("aiStepNeeds")}</span><button type="button" className="ghost-button small" onClick={() => openPage("billing")}>{t("openBillingPage")}</button></li>
@@ -3960,13 +4015,13 @@ function SettingsModal({ config, locale, onLocaleChange, onClose, onConfigChange
     </section>
 
     <HostingAccounts locale={locale} onChanged={()=>void setupReadiness.recheck(true)} />
-    <section className="settings-section accounts-explainer" aria-labelledby="accounts-title">
-      <h3 id="accounts-title">{t("accountsTitle")}</h3>
+    <details className="settings-section accounts-explainer">
+      <summary>{t("accountsTitle")}</summary>
       <p className="settings-intro">{t("accountsIntro")}</p>
       <div className="account-row"><Sparkles size={14} /><div><strong>{t("accountAiTitle")}</strong><span>{t("accountAiCopy")}</span></div></div>
       <div className="account-row"><UserRound size={14} /><div><strong>{t("accountAuthorTitle")}</strong><span>{t("accountAuthorCopy")}</span></div></div>
       <div className="account-row"><Cloud size={14} /><div><strong>{t("accountRemoteTitle")}</strong><span>{t("accountRemoteCopy")}</span></div></div>
-    </section>
+    </details>
       </div>
     </div>
     <div className="modal-actions"><button className="ghost-button" onClick={onClose}>{t("close")}</button></div>
@@ -4616,7 +4671,9 @@ function ContextMenu({ x, y, items, label, onClose }: { x: number; y: number; it
     menu.current?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
   }, [x, y]);
   useEffect(() => {
-    const outside = (event: PointerEvent) => { if (!menu.current?.contains(event.target as Node)) onClose(); };
+    const outside = (event: PointerEvent) => {
+      if (!menu.current?.contains(event.target as Node) && !(event.target as Element).closest?.('[data-action="tools"][aria-expanded="true"]')) onClose();
+    };
     const key = (event: KeyboardEvent) => { if (event.key === "Escape") onClose(); };
     document.addEventListener("pointerdown", outside, true);
     document.addEventListener("keydown", key);
