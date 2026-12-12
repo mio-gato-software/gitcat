@@ -8,7 +8,7 @@ import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-const { workOverview, remoteFreshnessMs } = await import(pathToFileURL(join(root, "dist-electron/shared/work-overview.js")));
+const { workOverview, remoteFreshnessMs, describeNextStep } = await import(pathToFileURL(join(root, "dist-electron/shared/work-overview.js")));
 registerHooks({ resolve(specifier, context, next) { return specifier === "electron" ? { url: new URL("./helpers/electron-stub.mjs", import.meta.url).href, shortCircuit: true } : next(specifier, context); } });
 const { getSnapshot } = await import(pathToFileURL(join(root, "dist-electron/electron/git-service.js")));
 
@@ -162,4 +162,12 @@ test("the snapshot counts, with Git, the saved commits the default branch does n
   const onMain = await getSnapshot(path);
   assert.equal(onMain.integration, undefined, "Nothing to compare while on the default branch");
   assert.equal(workOverview(onMain, { now }).next.action, "connect_remote");
+});
+
+test("offline guidance follows the project and does not tell someone to publish unfinished work", () => {
+  const edited = snapshot({ changes: [{ path: "draft", code: "?" }], isDirty: true, branches: current({ ahead: 2 }) });
+  assert.match(describeNextStep(edited, "es"), /sin guardar en feature\/menu/);
+  assert.match(describeNextStep({ ...edited, conflicts: [{ path: "draft" }] }, "en"), /conflict guide/);
+  assert.match(describeNextStep(snapshot(), "en", fresh), /up to date/);
+  assert.match(describeNextStep(snapshot(), "en"), /Check the remote/);
 });

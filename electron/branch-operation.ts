@@ -59,8 +59,8 @@ export function branchArguments(branch: BranchOperation): string[] {
   switch (branch.operation) {
     case "checkout": return branch.ref
       ? ["switch", "--track", "-c", branch.name, `refs/remotes/${branch.ref}`]
-      : ["switch", branch.name];
-    case "create_branch": return ["switch", "-c", branch.name, ...(branch.from ? [branch.from] : [])];
+      : ["switch", "--no-overwrite-ignore", branch.name];
+    case "create_branch": return ["switch", ...(branch.from ? ["--no-overwrite-ignore"] : []), "-c", branch.name, ...(branch.from ? [branch.from] : [])];
     case "delete_branch": return ["branch", "-d", "--", branch.name];
     case "rename_branch": return ["branch", "-m", "--", branch.name, branch.to];
     case "merge": return ["merge", "--no-edit", "--", branch.name];

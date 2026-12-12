@@ -1,4 +1,4 @@
-import type { Branch, PendingOperationKind, RepoSnapshot } from "./types.js";
+import type { Branch, Locale, PendingOperationKind, RepoSnapshot } from "./types.js";
 
 /**
  * Where a person's work stands, in the four places it can be: edited on this computer, saved here as
@@ -177,4 +177,29 @@ function nextAction(overview: Omit<WorkOverview, "next">, snapshot: RepoSnapshot
   }
   if (overview.freshness.state === "unknown" || overview.freshness.state === "stale") return { action: "check_remote", git: "git fetch" };
   return { action: "all_set", git: "git status" };
+}
+
+/** Use the same priorities as the toolbar, even when the assistant is offline. */
+export function describeNextStep(snapshot: RepoSnapshot, locale: Locale, context: WorkOverviewContext = {}): string {
+  const { next, branch, conflicts } = workOverview(snapshot, context);
+  const say = (es: string, en: string) => locale === "es" ? es : en;
+  switch (next.action) {
+    case "finish_pending": return conflicts
+      ? say("Hay archivos en conflicto. Abre la guía de conflictos y elige qué cambios conservar.", "Files conflict. Open the conflict guide and choose which changes to keep.")
+      : say("Quedó una operación pendiente. Revisa los cambios antes de continuarla o cancelarla.", "An operation is unfinished. Review the changes before continuing or cancelling it.");
+    case "return_to_branch": return say("Estás viendo un commit suelto. Crea una rama aquí para conservar tu trabajo.", "You’re viewing a detached commit. Create a branch here to keep your work.");
+    case "save_changes":
+    case "first_save": return say(`Tienes cambios sin guardar en ${branch}. Marca los archivos que quieras guardar y escribe una descripción. Guardar no publica nada.`,
+      `You have unsaved changes on ${branch}. Select the files you want to save and write a description. Saving won’t publish anything.`);
+    case "add_first_files": return say("Añade archivos a la carpeta del proyecto para guardar tu primera versión.", "Add files to the project folder to save your first version.");
+    case "combine_diverged": return say(`Tu rama y ${next.upstream} tienen cambios distintos. Revisa cómo combinarlos antes de publicar.`, `Your branch and ${next.upstream} have different changes. Review how to combine them before publishing.`);
+    case "get_latest": return say(`Hay cambios por traer de ${next.upstream}. Actualiza ${branch} para recibirlos.`, `There are changes from ${next.upstream}. Update ${branch} to receive them.`);
+    case "publish_branch": return say(`Si quieres compartir ${branch}, elige dónde publicarla. Aún no tiene un destino asociado.`, `To share ${branch}, choose where to publish it. It has no tracking branch yet.`);
+    case "publish_saved": return say(`Tienes versiones guardadas en ${branch} que no aparecen en la última consulta de ${next.upstream}. Puedes revisar qué publicar.`, `You have saves on ${branch} missing from the last check of ${next.upstream}. You can review what to publish.`);
+    case "integrate": return say(`Si terminaste en ${branch}, revisa qué cambios integrar en ${next.target}.`, `If you’re done on ${branch}, review which changes to integrate into ${next.target}.`);
+    case "connect_remote": return say("Todo está guardado en este equipo. Si quieres compartirlo, conecta un repositorio remoto.", "Everything is saved on this computer. Connect a remote repository if you want to share it.");
+    case "publish_target": return say(`Cambia a ${next.target} para revisar lo que queda por publicar.`, `Switch to ${next.target} to review what remains to publish.`);
+    case "check_remote": return say("Todo está guardado aquí. Comprueba el remoto para ver si hay novedades.", "Everything is saved here. Check the remote for updates.");
+    case "all_set": return say("Todo está al día según la última consulta.", "Everything was up to date at the last check.");
+  }
 }

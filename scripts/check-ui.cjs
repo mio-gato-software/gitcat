@@ -1216,18 +1216,18 @@ app.whenReady().then(async () => {
   git('config', '--unset', 'branch.main.pushRemote');
   git('config', '--unset', 'push.default');
   git('remote', 'remove', 'origin');
-  // Double-clicking a local branch label in the graph opens the same review.
+  // A clean local switch takes a single gesture and leaves the details pane in place.
+  await js(`document.querySelectorAll('.inspector-tabs button')[0].click()`);
   await waitFor(`[...document.querySelectorAll('.ref-tag')].some((node) => node.textContent === 'feature/search')`);
   await js(`[...document.querySelectorAll('.ref-tag')].find((node) => node.textContent === 'feature/search').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))`);
-  await waitFor(`document.querySelector('.plan-card .plan-actions .primary-button')`);
-  assert.equal(git('branch', '--show-current'), 'main');
-  await js(`document.querySelector('.plan-card .plan-actions .primary-button').click()`);
   for (let attempt = 0; attempt < 100 && git('branch', '--show-current') !== 'feature/search'; attempt++) await new Promise(resolve => setTimeout(resolve, 50));
   assert.equal(git('branch', '--show-current'), 'feature/search');
   await waitFor(`document.querySelector('.toolbar-field.branch strong')?.textContent === 'feature/search'`);
   // A background read can show the new branch while checkout is still collecting
   // its final result. Finish that action before simulating work in another tool.
   await waitFor(`document.querySelector('.repo-toolbar [data-action="refresh"]')?.disabled === false`, 60_000);
+  assert.equal(await js(`document.querySelectorAll('.inspector-tabs button')[0].getAttribute('aria-selected')`), 'true');
+  assert.equal(await js(`Boolean(document.querySelector('.plan-actions, .sync-modal'))`), false);
   // Work done outside GitCat appears on its own when the window comes back, without pressing Refresh.
   assert.equal(await js(`Boolean(document.querySelector('.activity-strip'))`), false, 'No branch review strip');
   git('branch', 'outside/terminal');
@@ -1348,6 +1348,10 @@ app.whenReady().then(async () => {
   assert.match(await js(`document.querySelector('.assistant-setup').innerText`), /Conecta un asistente de IA para preguntar con tus propias palabras/);
   assert.equal(await js(`document.querySelector('.chat-compose textarea').disabled`), true);
   await capture('assistant-not-connected');
+  const previousRequests = assistantRequests.length;
+  await js(`document.querySelector('[data-action="next-step"]').click()`);
+  await waitFor(`document.querySelector('.assistant-answer')?.innerText.includes('guardado en este equipo')`);
+  assert.equal(assistantRequests.length, previousRequests, 'Next-step guidance works without a provider');
 
   // A historical commit made outside GitCat can be reverted even with no provider configured.
   cwrite('revert-only.txt', 'temporary content\n');
@@ -1738,12 +1742,25 @@ app.whenReady().then(async () => {
     `${trackedRow}.querySelector('.branch-switch').click()`
   ]) {
     await js(gesture);
-    await waitFor(`document.querySelector('.plan-card:has(.plan-actions)')?.innerText.includes('ui/tracked')`);
-    assert.equal(await js(`Boolean(document.querySelector('.sync-modal'))`), false);
-    assert.equal(at(copies, 'branch', '--show-current'), 'main');
-    await js(`document.querySelector('.plan-card .plan-actions .ghost-button').click()`);
-    await waitFor(`!document.querySelector('.plan-card .plan-actions')`);
+    await waitFor(`document.querySelector('.toolbar-field.branch strong')?.textContent === 'ui/tracked' && !document.querySelector('.repo-toolbar [data-action="refresh"]').disabled`);
+    assert.equal(await js(`Boolean(document.querySelector('.sync-modal, .plan-actions'))`), false);
+    assert.equal(at(copies, 'branch', '--show-current'), 'ui/tracked');
+    at(copies, 'switch', '-q', 'main');
+    await refreshStatus();
+    await waitFor(`document.querySelector('.toolbar-field.branch strong')?.textContent === 'main' && ${trackedRow}?.querySelector('.branch-switch')`);
   }
+  // Carrying compatible edits is a decision in the switch dialog, with no second review.
+  fs.writeFileSync(path.join(copies, 'carry.txt'), 'keep this');
+  await refreshStatus();
+  await waitFor(`document.querySelector('.toolbar-delivery.is-dirty')`);
+  await js(`${trackedRow}.querySelector('.branch-switch').click()`);
+  await waitFor(`document.querySelector('.switch-work .modal-actions button:not(:disabled)')`);
+  await js(`document.querySelector('.switch-work .modal-actions button').click()`);
+  await waitFor(`document.querySelector('.toolbar-field.branch strong')?.textContent === 'ui/tracked' && !document.querySelector('.repo-toolbar [data-action="refresh"]').disabled`);
+  assert.equal(await js(`Boolean(document.querySelector('.delivery-review-modal, .plan-actions'))`), false);
+  assert.equal(fs.readFileSync(path.join(copies, 'carry.txt'), 'utf8'), 'keep this');
+  at(copies, 'switch', '-q', 'main');
+  fs.unlinkSync(path.join(copies, 'carry.txt'));
   at(copies, 'branch', '-d', 'ui/tracked');
   at(scratch, 'clone', '-q', copiesRemote, copiesWriter);
   at(copiesWriter, 'config', 'user.name', 'QA'); at(copiesWriter, 'config', 'user.email', 'qa@example.test');

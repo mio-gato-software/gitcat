@@ -467,7 +467,7 @@ test("un plan desfasado no se ejecuta, se explica como tal y se puede preparar d
 
   const retried = await service.prepareRetry(work.path, record, "en");
   assert.equal(retried.head, work.run("rev-parse", "HEAD").trim(), "bound to the repository as it is now");
-  assert.equal(retried.command, "git switch main");
+  assert.equal(retried.command, "git switch --no-overwrite-ignore main");
   // A plan this process no longer holds is still explained as stale, just without a retry.
   const expired = await service.describeFailure(work.path, { ...failure, planId: "desconocido" }, undefined, { stale: true });
   assert.equal(expired.kind, "stale");

@@ -16,7 +16,7 @@ export function SwitchWork({
   locale: Locale;
   onClose: () => void;
   onSave: () => void;
-  onPrepare: (request: SwitchWorkRequest) => void;
+  onPrepare: (request: SwitchWorkRequest, previewState?: string) => void;
 }) {
   const t = translate(locale);
   const ref = useDialog(onClose);
@@ -90,7 +90,7 @@ export function SwitchWork({
                     <button
                       className="outline-button"
                       disabled={pending || preview.blockers.length > 0}
-                      onClick={() => onPrepare({ mode: "carry", target })}
+                      onClick={() => onPrepare({ mode: "carry", target }, preview.snapshot.stateId)}
                     >
                       {t("switchWorkReviewCarry")}
                     </button>

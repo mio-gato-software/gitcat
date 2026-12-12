@@ -1,3 +1,4 @@
+import { describeNextStep } from "../shared/work-overview.js";
 import type { FileChange, Locale, RepoSnapshot } from "../shared/types.js";
 import { isProtectedBranch } from "../shared/branch-lifecycle.js";
 import { isUntracked } from "../shared/selected-changes.js";
@@ -9,7 +10,7 @@ import { displayUrl } from "./readiness.js";
 export const assistantReadKinds = ["repository", "compare_branches", "commit", "commit_identity", "commit_lines", "file_history", "commit_count", "git"] as const;
 export type PlannedRead = { kind: typeof assistantReadKinds[number]; args: string[] };
 
-const repositoryFacts = ["active_branch", "primary_branch", "working_tree", "remotes", "upstream", "deletable_branches"] as const;
+const repositoryFacts = ["active_branch", "primary_branch", "working_tree", "remotes", "upstream", "deletable_branches", "branches", "next_step"] as const;
 type RepositoryFact = typeof repositoryFacts[number];
 const historyEvents = ["first_addition", "latest_change", "latest_deletion"] as const;
 type FileHistoryEvent = typeof historyEvents[number];
@@ -126,6 +127,15 @@ async function describeRemotes(read: ReadGitFacts, names: string[], locale: Loca
 export async function describeRepositoryFacts(read: ReadGitFacts, snapshot: RepoSnapshot, facts: RepositoryFact[], locale: Locale): Promise<AssistantFinding> {
   const sections = await Promise.all(facts.map(async fact => {
     switch (fact) {
+      case "next_step": return describeNextStep(snapshot, locale);
+      case "branches": {
+        const local = snapshot.branches.filter(branch => branch.presence !== "remote").map(branch => branch.name);
+        const remote = snapshot.remoteRefs ?? [];
+        return [
+          localized(locale, `Ramas locales: ${local.join(", ") || "ninguna"}.`, `Local branches: ${local.join(", ") || "none"}.`),
+          localized(locale, `Ramas remotas conocidas: ${remote.join(", ") || "ninguna"}.`, `Known remote branches: ${remote.join(", ") || "none"}.`)
+        ].join("\n");
+      }
       case "active_branch":
         return snapshot.currentBranch === "HEAD"
           ? localized(locale, `Estás en el commit ${snapshot.head.slice(0, 10)}, sin una rama activa.`, `You are on commit ${snapshot.head.slice(0, 10)}, with no active branch.`)
